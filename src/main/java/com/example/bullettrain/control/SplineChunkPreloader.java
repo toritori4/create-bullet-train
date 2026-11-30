@@ -1,0 +1,642 @@
+package com.example.bullettrain.control;
+
+import com.example.bullettrain.config.Phase0aConfig;
+import com.simibubi.create.content.trains.graph.TrackGraph;
+import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
+import dev.ryanhcode.sable.sublevel.system.ticket.PhysicsChunkTicketManager;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ChunkLevel;
+import net.minecraft.server.level.ServerChunkCache;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.TicketType;
+import net.minecraft.util.Mth;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Manages HSR chunk tickets, Sticky Permits, propagated effective loaded chunk budgets,
+ * and continuous ready distance {@code d_ready} along straight {@link TrackGraph} corridors (Phase 0A §2.2).
+ *
+ * <ul>
+ *   <li>Tier 1 ({@code ENTITY_TICKING}, region ticket distance = 2 -&gt; level 31): covers the full carriage
+ *       bounding box plus safety margin. Retained even after full stop so Sable never unloads unmanned trains.</li>
+ *   <li>Tier 2 ({@code BLOCK_TICKING}, region ticket distance = 1 -&gt; level 32): forward movement authority
+ *       corridor satisfying {@link PhysicsChunkTicketManager#isChunkLoadedEnough(ServerLevel, int, int)}.</li>
+ *   <li>Sticky Permit: previously issued Tier 2 permits are NEVER revoked due to global budget exhaustion;
+ *       budget exhaustion only halts new forward extension.</li>
+ *   <li>Propagated Effective Loaded Chunks: counts the union of all chunks kept loaded up to
+ *       {@link ChunkLevel#MAX_LEVEL} (Chebyshev radius {@code distance + ChunkLevel.RADIUS_AROUND_FULL_CHUNK})
+ *       maintained incrementally in O(1) read time per tick.</li>
+ *   <li>Collider Readiness: requires {@code ChunkStatus.FULL} + {@code inBlockTickingRange} +
+ *       experimental {@code +2 tick} delay (no direct Rapier collider query API exists in Sable 2.0.6).</li>
+ * </ul>
+ */
+public final class SplineChunkPreloader {
+    public static final int TIER_1_OCCUPANCY = 1;
+    public static final int TIER_2_PERMIT = 2;
+
+    // ServerChunkCache#addRegionTicket creates level = 33 - distance:
+    //   distance = 2 -> center level 31 (ENTITY_TICKING)
+    //   distance = 1 -> center level 32 (BLOCK_TICKING, required by Sable isChunkLoadedEnough)
+    public static final int TIER_1_TICKET_DISTANCE = 2;
+    public static final int TIER_2_TICKET_DISTANCE = 1;
+
+    private static final double FORWARD_SAMPLE_STEP_BLOCKS = 4.0;
+    private static final double READY_WALK_STEP_BLOCKS = 0.5;
+
+    public record TrainTicketKey(UUID trainId, int tier) implements Comparable<TrainTicketKey> {
+        @Override
+        public int compareTo(TrainTicketKey other) {
+            int cmp = this.trainId.compareTo(other.trainId);
+            return cmp != 0 ? cmp : Integer.compare(this.tier, other.tier);
+        }
+    }
+
+    public static final TicketType<TrainTicketKey> HSR_CHUNK_TICKET =
+            TicketType.create("bullet_train_hsr", TrainTicketKey::compareTo);
+
+    public record PreloadSnapshot(
+            double dReady,
+            double permitEndS,
+            int effectiveLoadedChunks,
+            int tier1ChunkCount,
+            int tier2ChunkCount,
+            boolean permitFrozen,
+            boolean budgetCapped
+    ) {
+    }
+
+    private static final class TrainPreloadState {
+        final UUID trainId;
+        ResourceKey<Level> dimension;
+        final LongSet tier1Chunks = new LongOpenHashSet();
+        // Map of chunkLong -> lastTickSeenRelevant (either ahead on corridor or overlapping carriage)
+        final Long2LongOpenHashMap tier2StickyChunks = new Long2LongOpenHashMap();
+        boolean permitFrozen;
+        double frozenPermitEndS = Double.NaN;
+        double lastPermitEndS = Double.NaN;
+        double lastDReady = 0.0;
+        boolean lastBudgetCapped;
+
+        TrainPreloadState(UUID trainId, ResourceKey<Level> dimension) {
+            this.trainId = trainId;
+            this.dimension = dimension;
+            this.tier2StickyChunks.defaultReturnValue(Long.MIN_VALUE);
+        }
+    }
+
+    private final Map<UUID, TrainPreloadState> trainStates = new HashMap<>();
+    // Per-dimension union refcounts of chunks kept loaded by our region tickets (level <= ChunkLevel.MAX_LEVEL)
+    private final Map<ResourceKey<Level>, Long2IntOpenHashMap> effectiveLoadedRefCounts = new HashMap<>();
+    // Per-dimension chunk -> first tick when FULL + inBlockTickingRange became simultaneously true
+    private final Map<ResourceKey<Level>, Long2LongOpenHashMap> chunkReadySinceTicks = new HashMap<>();
+
+    private int globalBudgetCap = -1;
+
+    public SplineChunkPreloader() {
+        // Defer reading Phase0aConfig until config is loaded (syncDefaultBudgetIfUnset on first tick).
+    }
+
+    public void syncDefaultBudgetIfUnset() {
+        if (this.globalBudgetCap <= 0) {
+            this.globalBudgetCap = Phase0aConfig.defaultGlobalBudgetCap();
+        }
+    }
+
+    public void setGlobalBudgetCap(int maxEffectiveChunks) {
+        this.globalBudgetCap = Math.max(1, maxEffectiveChunks);
+    }
+
+    public int getGlobalBudgetCap() {
+        syncDefaultBudgetIfUnset();
+        return this.globalBudgetCap;
+    }
+
+    /**
+     * Freezes or resumes forward permit extension for {@code trainId} (Phase 0A §2.2 test hook).
+     * When frozen, already-issued Sticky Permits remain intact and {@code permit_end_s} is capped at its
+     * latched value at freeze time.
+     */
+    public void freezePermitExtension(UUID trainId, boolean freeze) {
+        TrainPreloadState state = trainStates.get(trainId);
+        if (state == null) {
+            return;
+        }
+        if (freeze) {
+            if (!state.permitFrozen) {
+                state.permitFrozen = true;
+                state.frozenPermitEndS = state.lastPermitEndS; // NaN if never ticked yet; latched on next update
+            }
+        } else {
+            state.permitFrozen = false;
+            state.frozenPermitEndS = Double.NaN;
+        }
+    }
+
+    public boolean isPermitFrozen(UUID trainId) {
+        TrainPreloadState state = trainStates.get(trainId);
+        return state != null && state.permitFrozen;
+    }
+
+    /**
+     * Adjusts latched permit coordinates when {@link TrackCursor#resetOriginToZero()} shifts {@code tipS}.
+     */
+    public void shiftCoordinateOrigin(UUID trainId, double subtractedShift) {
+        TrainPreloadState state = trainStates.get(trainId);
+        if (state == null) {
+            return;
+        }
+        if (Double.isFinite(state.frozenPermitEndS)) {
+            state.frozenPermitEndS -= subtractedShift;
+        }
+        if (Double.isFinite(state.lastPermitEndS)) {
+            state.lastPermitEndS -= subtractedShift;
+        }
+    }
+
+    public int getEffectiveLoadedChunks() {
+        int total = 0;
+        for (Long2IntOpenHashMap map : effectiveLoadedRefCounts.values()) {
+            total += map.size();
+        }
+        return total;
+    }
+
+    public int getTier1ChunkCount(UUID trainId) {
+        TrainPreloadState state = trainStates.get(trainId);
+        return state == null ? 0 : state.tier1Chunks.size();
+    }
+
+    public int getTier2ChunkCount(UUID trainId) {
+        TrainPreloadState state = trainStates.get(trainId);
+        return state == null ? 0 : state.tier2StickyChunks.size();
+    }
+
+    /**
+     * Main-thread per-tick update (called exclusively from {@code LevelTickEvent.Post}).
+     */
+    public PreloadSnapshot update(
+            ServerLevel level,
+            UUID trainId,
+            TrackCursor cursor,
+            long currentTick,
+            boolean isStopped
+    ) {
+        ResourceKey<Level> dim = level.dimension();
+        TrainPreloadState state = trainStates.computeIfAbsent(trainId, id -> new TrainPreloadState(id, dim));
+
+        // Handle dimension switch cleanly
+        if (!Objects.equals(state.dimension, dim)) {
+            ServerLevel oldLevel = level.getServer().getLevel(state.dimension);
+            if (oldLevel != null) {
+                releaseAllForTrain(oldLevel, state);
+            } else {
+                dropStateTrackingOnly(state);
+            }
+            state.dimension = dim;
+        }
+
+        ServerChunkCache chunkSource = level.getChunkSource();
+
+        // 1. Update Tier 1 (Carriage Occupancy + safety margin).
+        //    NEVER released after full stop; NEVER blocked by globalBudgetCap.
+        LongSet desiredTier1 = computeTier1Chunks(cursor);
+        if (!desiredTier1.isEmpty()) {
+            // Add missing Tier 1 chunks first so coverage never dips
+            LongIterator addIt = desiredTier1.iterator();
+            while (addIt.hasNext()) {
+                long chunkLong = addIt.nextLong();
+                if (state.tier1Chunks.add(chunkLong)) {
+                    addRegionTicketAndAccount(chunkSource, dim, trainId, TIER_1_OCCUPANCY, TIER_1_TICKET_DISTANCE, chunkLong);
+                }
+            }
+            // Release Tier 1 chunks that the moving carriage has completely vacated (kept intact when stopped)
+            if (!isStopped) {
+                LongIterator oldIt = state.tier1Chunks.iterator();
+                while (oldIt.hasNext()) {
+                    long chunkLong = oldIt.nextLong();
+                    if (!desiredTier1.contains(chunkLong)) {
+                        oldIt.remove();
+                        removeRegionTicketAndAccount(chunkSource, dim, trainId, TIER_1_OCCUPANCY, TIER_1_TICKET_DISTANCE, chunkLong);
+                    }
+                }
+            }
+        }
+
+        // 2. Collect ordered forward chunks along the straight TrackGraph corridor
+        double maxLookahead = Phase0aConfig.maxForwardLookaheadBlocks();
+        List<Long> orderedForwardChunks = collectForwardCorridorChunks(cursor, maxLookahead);
+        LongSet forwardSet = new LongOpenHashSet(orderedForwardChunks);
+
+        // 3. Sticky Permit preservation & trailing release (ONLY for chunks cleared behind carriage tail)
+        int trailingDelay = Phase0aConfig.permitTrailingReleaseDelayTicks();
+        List<Long> toRelease = new ArrayList<>();
+        for (var entry : state.tier2StickyChunks.long2LongEntrySet()) {
+            long chunkLong = entry.getLongKey();
+            if (forwardSet.contains(chunkLong) || state.tier1Chunks.contains(chunkLong)) {
+                entry.setValue(currentTick);
+            } else if (!isStopped && !state.permitFrozen) {
+                // Chunk is strictly behind carriage tail and carriage is moving: release after grace period
+                long lastRelevant = entry.getLongValue();
+                if (currentTick - lastRelevant >= trailingDelay) {
+                    toRelease.add(chunkLong);
+                }
+            }
+        }
+        for (long chunkLong : toRelease) {
+            state.tier2StickyChunks.remove(chunkLong);
+            removeRegionTicketAndAccount(chunkSource, dim, trainId, TIER_2_PERMIT, TIER_2_TICKET_DISTANCE, chunkLong);
+        }
+
+        // 4. Extend NEW forward Tier 2 permits ONLY when not frozen and not derailed, respecting globalBudgetCap
+        boolean budgetCapped = false;
+        if (!state.permitFrozen && !cursor.isDerailed()) {
+            for (long chunkLong : orderedForwardChunks) {
+                if (state.tier1Chunks.contains(chunkLong) || state.tier2StickyChunks.containsKey(chunkLong)) {
+                    continue;
+                }
+                int cx = ChunkPos.getX(chunkLong);
+                int cz = ChunkPos.getZ(chunkLong);
+                int additional = countAdditionalEffectiveChunks(dim, cx, cz, TIER_2_TICKET_DISTANCE);
+                if (getEffectiveLoadedChunks() + additional <= this.globalBudgetCap) {
+                    state.tier2StickyChunks.put(chunkLong, currentTick);
+                    addRegionTicketAndAccount(chunkSource, dim, trainId, TIER_2_PERMIT, TIER_2_TICKET_DISTANCE, chunkLong);
+                } else {
+                    // Sticky Permit invariant: stop extending ONLY; NEVER revoke existing permits!
+                    budgetCapped = true;
+                    break;
+                }
+            }
+        }
+        state.lastBudgetCapped = budgetCapped;
+
+        // 5. Refresh FULL + inBlockTickingRange readiness timers for all permitted chunks
+        LongSet allPermitted = new LongOpenHashSet(state.tier1Chunks.size() + state.tier2StickyChunks.size());
+        allPermitted.addAll(state.tier1Chunks);
+        allPermitted.addAll(state.tier2StickyChunks.keySet());
+        LongIterator permIt = allPermitted.iterator();
+        while (permIt.hasNext()) {
+            updateChunkReadinessTimer(level, dim, permIt.nextLong(), currentTick);
+        }
+
+        // 6. Measure continuous ready permitted distance d_ready from physical nose
+        double rawDReady = computeContinuousReadyDistance(level, dim, cursor, state, currentTick, maxLookahead);
+        double tipS = cursor.tipS();
+        double rawPermitEndS = tipS + rawDReady;
+
+        if (state.permitFrozen) {
+            if (Double.isNaN(state.frozenPermitEndS)) {
+                state.frozenPermitEndS = rawPermitEndS;
+            }
+            // Frozen permit end can never advance past frozenPermitEndS
+            double cappedPermitEndS = Math.min(state.frozenPermitEndS, rawPermitEndS);
+            state.lastPermitEndS = cappedPermitEndS;
+            state.lastDReady = Math.max(0.0, cappedPermitEndS - tipS);
+        } else {
+            state.lastPermitEndS = rawPermitEndS;
+            state.lastDReady = rawDReady;
+        }
+
+        return new PreloadSnapshot(
+                state.lastDReady,
+                state.lastPermitEndS,
+                getEffectiveLoadedChunks(),
+                state.tier1Chunks.size(),
+                state.tier2StickyChunks.size(),
+                state.permitFrozen,
+                state.lastBudgetCapped
+        );
+    }
+
+    /**
+     * Releases all tickets owned by {@code trainId} when the train is permanently removed from the world.
+     */
+    public void removeTrain(ServerLevel level, UUID trainId) {
+        TrainPreloadState state = trainStates.remove(trainId);
+        if (state == null) {
+            return;
+        }
+        ServerLevel owningLevel = level.getServer().getLevel(state.dimension);
+        if (owningLevel != null) {
+            releaseAllForTrain(owningLevel, state);
+        } else {
+            dropStateTrackingOnly(state);
+        }
+    }
+
+    /**
+     * Releases all tickets across all dimensions (called on server stop).
+     */
+    public void clearAll(net.minecraft.server.MinecraftServer server) {
+        Iterator<TrainPreloadState> it = trainStates.values().iterator();
+        while (it.hasNext()) {
+            TrainPreloadState state = it.next();
+            ServerLevel level = server.getLevel(state.dimension);
+            if (level != null) {
+                releaseAllForTrain(level, state);
+            }
+            it.remove();
+        }
+        effectiveLoadedRefCounts.clear();
+        chunkReadySinceTicks.clear();
+    }
+
+    private LongSet computeTier1Chunks(TrackCursor cursor) {
+        LongSet chunks = new LongOpenHashSet();
+        BoundingBox3dc bb = cursor.lastOccupiedWorldBox();
+        int margin = Phase0aConfig.tier1SafetyMarginChunks();
+        if (bb != null) {
+            int minCx = (Mth.floor(bb.minX()) >> 4) - margin;
+            int maxCx = (Mth.floor(bb.maxX()) >> 4) + margin;
+            int minCz = (Mth.floor(bb.minZ()) >> 4) - margin;
+            int maxCz = (Mth.floor(bb.maxZ()) >> 4) + margin;
+            for (int cx = minCx; cx <= maxCx; cx++) {
+                for (int cz = minCz; cz <= maxCz; cz++) {
+                    chunks.add(ChunkPos.asLong(cx, cz));
+                }
+            }
+        }
+        return chunks;
+    }
+
+    private List<Long> collectForwardCorridorChunks(TrackCursor cursor, double maxDistance) {
+        TrackGraph graph = cursor.graph();
+        DirectedTrackEdge edge = cursor.noseEdge();
+        if (graph == null || edge == null || cursor.isDerailed()) {
+            return List.of();
+        }
+
+        // Preserve exact forward distance order while deduplicating chunks
+        Map<Long, Boolean> ordered = new LinkedHashMap<>();
+        double s = Math.max(0.0, Math.min(edge.length(), cursor.noseS()));
+        double walked = 0.0;
+        int edgeGuard = 0;
+
+        while (walked <= maxDistance && edgeGuard++ < 512) {
+            double len = edge.length();
+            double local = s;
+            while (local <= len && walked + (local - s) <= maxDistance) {
+                Vec3 pos = edge.positionAtDistance(graph, local);
+                long chunkLong = ChunkPos.asLong(Mth.floor(pos.x) >> 4, Mth.floor(pos.z) >> 4);
+                ordered.putIfAbsent(chunkLong, Boolean.TRUE);
+                if (local >= len) {
+                    break;
+                }
+                local = Math.min(len, local + FORWARD_SAMPLE_STEP_BLOCKS);
+            }
+            walked += Math.max(0.0, len - s);
+            if (walked >= maxDistance) {
+                break;
+            }
+            DirectedTrackEdge next = TrackCursor.findNextStraightEdge(graph, edge);
+            if (next == null) {
+                break;
+            }
+            edge = next;
+            s = 0.0;
+        }
+        return new ArrayList<>(ordered.keySet());
+    }
+
+    private double computeContinuousReadyDistance(
+            ServerLevel level,
+            ResourceKey<Level> dim,
+            TrackCursor cursor,
+            TrainPreloadState state,
+            long currentTick,
+            double maxDistance
+    ) {
+        if (cursor.isDerailed()) {
+            return 0.0;
+        }
+        TrackGraph graph = cursor.graph();
+        DirectedTrackEdge edge = cursor.noseEdge();
+        if (graph == null || edge == null) {
+            return 0.0;
+        }
+
+        int requiredDelayTicks = Phase0aConfig.colliderReadyDelayTicks();
+        double s = Math.max(0.0, Math.min(edge.length(), cursor.noseS()));
+        double readyDist = 0.0;
+        long lastCheckedChunk = Long.MIN_VALUE;
+        boolean lastChunkReady = false;
+        int edgeGuard = 0;
+
+        while (readyDist < maxDistance && edgeGuard++ < 512) {
+            double len = edge.length();
+            double local = s;
+            while (local <= len) {
+                double candidateDist = readyDist + (local - s);
+                if (candidateDist > maxDistance) {
+                    return maxDistance;
+                }
+                Vec3 pos = edge.positionAtDistance(graph, local);
+                long chunkLong = ChunkPos.asLong(Mth.floor(pos.x) >> 4, Mth.floor(pos.z) >> 4);
+                if (chunkLong != lastCheckedChunk) {
+                    lastCheckedChunk = chunkLong;
+                    boolean permitted = state.tier1Chunks.contains(chunkLong)
+                            || state.tier2StickyChunks.containsKey(chunkLong);
+                    lastChunkReady = permitted && isChunkColliderReady(level, dim, chunkLong, currentTick, requiredDelayTicks);
+                }
+                if (!lastChunkReady) {
+                    // Conservative boundary: return last verified distance strictly before unready chunk
+                    return Math.max(0.0, candidateDist - READY_WALK_STEP_BLOCKS);
+                }
+                if (local >= len) {
+                    break;
+                }
+                local = Math.min(len, local + READY_WALK_STEP_BLOCKS);
+            }
+            readyDist += Math.max(0.0, len - s);
+            DirectedTrackEdge next = TrackCursor.findNextStraightEdge(graph, edge);
+            if (next == null) {
+                break;
+            }
+            edge = next;
+            s = 0.0;
+        }
+        return Math.min(readyDist, maxDistance);
+    }
+
+    private void updateChunkReadinessTimer(ServerLevel level, ResourceKey<Level> dim, long chunkLong, long currentTick) {
+        int cx = ChunkPos.getX(chunkLong);
+        int cz = ChunkPos.getZ(chunkLong);
+        boolean isFull = level.getChunkSource().getChunkNow(cx, cz) != null;
+        boolean isTickingEnough = isFull && PhysicsChunkTicketManager.isChunkLoadedEnough(level, cx, cz);
+
+        Long2LongOpenHashMap timers = chunkReadySinceTicks.computeIfAbsent(dim, k -> {
+            Long2LongOpenHashMap m = new Long2LongOpenHashMap();
+            m.defaultReturnValue(Long.MIN_VALUE);
+            return m;
+        });
+
+        if (isTickingEnough) {
+            if (timers.get(chunkLong) == Long.MIN_VALUE) {
+                timers.put(chunkLong, currentTick);
+            }
+        } else {
+            timers.remove(chunkLong);
+        }
+    }
+
+    private boolean isChunkColliderReady(
+            ServerLevel level,
+            ResourceKey<Level> dim,
+            long chunkLong,
+            long currentTick,
+            int requiredDelayTicks
+    ) {
+        int cx = ChunkPos.getX(chunkLong);
+        int cz = ChunkPos.getZ(chunkLong);
+        if (level.getChunkSource().getChunkNow(cx, cz) == null) {
+            return false;
+        }
+        if (!PhysicsChunkTicketManager.isChunkLoadedEnough(level, cx, cz)) {
+            return false;
+        }
+        Long2LongOpenHashMap timers = chunkReadySinceTicks.get(dim);
+        if (timers == null) {
+            return false;
+        }
+        long since = timers.get(chunkLong);
+        if (since == Long.MIN_VALUE) {
+            return false;
+        }
+        return (currentTick - since) >= requiredDelayTicks;
+    }
+
+    /**
+     * Exact Chebyshev propagation radius of {@link ServerChunkCache#addRegionTicket} up to
+     * {@link ChunkLevel#MAX_LEVEL}.
+     *
+     * <p>Ticket center level is {@code 33 - distance}; chunks remain loaded in {@code ChunkMap} while
+     * {@code (33 - distance) + max(|dx|, |dz|) <= 33 + ChunkLevel.RADIUS_AROUND_FULL_CHUNK},
+     * i.e. {@code max(|dx|, |dz|) <= distance + ChunkLevel.RADIUS_AROUND_FULL_CHUNK}.
+     */
+    public static int effectiveLoadedRadius(int ticketDistance) {
+        return ticketDistance + ChunkLevel.RADIUS_AROUND_FULL_CHUNK;
+    }
+
+    private int countAdditionalEffectiveChunks(ResourceKey<Level> dim, int cx, int cz, int ticketDistance) {
+        Long2IntOpenHashMap refCounts = effectiveLoadedRefCounts.get(dim);
+        int radius = effectiveLoadedRadius(ticketDistance);
+        if (refCounts == null || refCounts.isEmpty()) {
+            int side = 2 * radius + 1;
+            return side * side;
+        }
+        int added = 0;
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                long posLong = ChunkPos.asLong(cx + dx, cz + dz);
+                if (refCounts.get(posLong) == 0) {
+                    added++;
+                }
+            }
+        }
+        return added;
+    }
+
+    private void addRegionTicketAndAccount(
+            ServerChunkCache chunkSource,
+            ResourceKey<Level> dim,
+            UUID trainId,
+            int tier,
+            int distance,
+            long chunkLong
+    ) {
+        int cx = ChunkPos.getX(chunkLong);
+        int cz = ChunkPos.getZ(chunkLong);
+        chunkSource.addRegionTicket(HSR_CHUNK_TICKET, new ChunkPos(cx, cz), distance, new TrainTicketKey(trainId, tier));
+
+        Long2IntOpenHashMap refCounts = effectiveLoadedRefCounts.computeIfAbsent(dim, k -> new Long2IntOpenHashMap());
+        int radius = effectiveLoadedRadius(distance);
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                long posLong = ChunkPos.asLong(cx + dx, cz + dz);
+                refCounts.addTo(posLong, 1);
+            }
+        }
+    }
+
+    private void removeRegionTicketAndAccount(
+            ServerChunkCache chunkSource,
+            ResourceKey<Level> dim,
+            UUID trainId,
+            int tier,
+            int distance,
+            long chunkLong
+    ) {
+        int cx = ChunkPos.getX(chunkLong);
+        int cz = ChunkPos.getZ(chunkLong);
+        chunkSource.removeRegionTicket(HSR_CHUNK_TICKET, new ChunkPos(cx, cz), distance, new TrainTicketKey(trainId, tier));
+        decrementEffectiveCoverage(dim, cx, cz, distance);
+    }
+
+    private void decrementEffectiveCoverage(ResourceKey<Level> dim, int cx, int cz, int distance) {
+        Long2IntOpenHashMap refCounts = effectiveLoadedRefCounts.get(dim);
+        if (refCounts == null) {
+            return;
+        }
+        int radius = effectiveLoadedRadius(distance);
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                long posLong = ChunkPos.asLong(cx + dx, cz + dz);
+                int prev = refCounts.get(posLong);
+                if (prev <= 1) {
+                    refCounts.remove(posLong);
+                } else {
+                    refCounts.put(posLong, prev - 1);
+                }
+            }
+        }
+    }
+
+    private void releaseAllForTrain(ServerLevel level, TrainPreloadState state) {
+        ServerChunkCache chunkSource = level.getChunkSource();
+        ResourceKey<Level> dim = state.dimension;
+        LongIterator t1 = state.tier1Chunks.iterator();
+        while (t1.hasNext()) {
+            long c = t1.nextLong();
+            removeRegionTicketAndAccount(chunkSource, dim, state.trainId, TIER_1_OCCUPANCY, TIER_1_TICKET_DISTANCE, c);
+        }
+        state.tier1Chunks.clear();
+
+        LongIterator t2 = state.tier2StickyChunks.keySet().iterator();
+        while (t2.hasNext()) {
+            long c = t2.nextLong();
+            removeRegionTicketAndAccount(chunkSource, dim, state.trainId, TIER_2_PERMIT, TIER_2_TICKET_DISTANCE, c);
+        }
+        state.tier2StickyChunks.clear();
+    }
+
+    private void dropStateTrackingOnly(TrainPreloadState state) {
+        ResourceKey<Level> dim = state.dimension;
+        LongIterator t1 = state.tier1Chunks.iterator();
+        while (t1.hasNext()) {
+            long c = t1.nextLong();
+            decrementEffectiveCoverage(dim, ChunkPos.getX(c), ChunkPos.getZ(c), TIER_1_TICKET_DISTANCE);
+        }
+        state.tier1Chunks.clear();
+
+        LongIterator t2 = state.tier2StickyChunks.keySet().iterator();
+        while (t2.hasNext()) {
+            long c = t2.nextLong();
+            decrementEffectiveCoverage(dim, ChunkPos.getX(c), ChunkPos.getZ(c), TIER_2_TICKET_DISTANCE);
+        }
+        state.tier2StickyChunks.clear();
+    }
+}
