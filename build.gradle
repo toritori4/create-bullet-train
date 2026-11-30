@@ -54,12 +54,15 @@ neoForge {
     runs {
         client {
             client()
+            // Isolate client working directory from run/ so Sable's Windows Rapier DLL never collides with runServer
+            gameDirectory = project.file('run-client')
             // Comma-separated list of namespaces to load gametests from. Empty = all namespaces.
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         }
 
         server {
             server()
+            gameDirectory = project.file('run')
             programArgument '--nogui'
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         }
