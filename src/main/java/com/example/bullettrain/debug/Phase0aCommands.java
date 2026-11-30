@@ -1,6 +1,7 @@
 package com.example.bullettrain.debug;
 
 import com.example.bullettrain.bridge.loconautics.TrainPhysicsBridge;
+import com.example.bullettrain.config.Phase0aConfig;
 import com.example.bullettrain.control.Phase0aOrchestrator;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
@@ -8,11 +9,14 @@ import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 
 /**
@@ -208,8 +212,71 @@ public final class Phase0aCommands {
                                             ctx.getSource().sendSuccess(() -> Component.literal("[Phase0A] " + status), false);
                                             return 1;
                                         }))
+                                // /btdebug phase0a build_track <length> (pre-test straight track world setup ONLY)
+                                .then(Commands.literal("build_track")
+                                        .then(Commands.argument("length", IntegerArgumentType.integer(16, 10000))
+                                                .executes(ctx -> executeBuildTrack(
+                                                        ctx.getSource(),
+                                                        IntegerArgumentType.getInteger(ctx, "length")
+                                                ))))
                         )
         );
+    }
+
+    private int executeBuildTrack(CommandSourceStack source, int length) {
+        // Safety guard (Guardrail #1): NEVER allow track world mutation during recording or train motion
+        if (orchestrator.telemetryLogger().isRecording()) {
+            source.sendFailure(Component.literal(
+                    "[Phase0A] Refused build_track: telemetry recording is active. Stop recording before world setup."
+            ));
+            return 0;
+        }
+        double stopThreshold = Phase0aConfig.stopSpeedThresholdBps();
+        for (UUID trainId : orchestrator.activeTrainIds()) {
+            double speed = orchestrator.physicsBridge().getLastMeasuredSpeedBps(trainId);
+            if (speed > stopThreshold) {
+                source.sendFailure(Component.literal(
+                        String.format(
+                                Locale.ROOT,
+                                "[Phase0A] Refused build_track: train %s is moving (%.2f b/s). World edits are forbidden during motion.",
+                                trainId.toString().substring(0, 8),
+                                speed
+                        )
+                ));
+                return 0;
+            }
+        }
+
+        ServerLevel level = source.getLevel();
+        BlockPos startPos = source.getEntity() != null
+                ? BlockPos.containing(source.getPosition())
+                : Phase0aTrackBuilder.resolveConsoleStartPos(level);
+
+        try {
+            Phase0aTrackBuilder.BuildResult result = Phase0aTrackBuilder.buildStraightTrackX(level, startPos, length);
+            source.sendSuccess(
+                    () -> Component.literal(String.format(
+                            Locale.ROOT,
+                            "[Phase0A] Built straight track (+X): start=(%d, %d, %d) end=(%d, %d, %d) | "
+                                    + "blocks=%d pregen_chunks=%d ground_repaired=%d | "
+                                    + "TrackGraph=%s nodes=%d total_edge_len=%.2f b continuous_x_len=%.2f b",
+                            result.startPos().getX(), result.startPos().getY(), result.startPos().getZ(),
+                            result.endPos().getX(), result.endPos().getY(), result.endPos().getZ(),
+                            result.placedBlocks(),
+                            result.pregeneratedChunks(),
+                            result.groundBlocksRepaired(),
+                            result.graphId() != null ? result.graphId().toString().substring(0, 8) : "NONE",
+                            result.graphNodeCount(),
+                            result.totalGraphEdgeLength(),
+                            result.continuousStraightLength()
+                    )),
+                    true
+            );
+            return result.placedBlocks();
+        } catch (Exception e) {
+            source.sendFailure(Component.literal("[Phase0A] build_track failed: " + e.getMessage()));
+            return 0;
+        }
     }
 
     private int setMode(CommandSourceStack source, TrainPhysicsBridge.ControlMode mode) {
