@@ -48,6 +48,28 @@
       "sha256": "0f0ec5f9a0cdbff937fb36542eb568988f27e6eb7f848cb4df35ad202ced53a7"
     },
     {
+      "id": "sable_companion",
+      "name": "Sable Companion Common",
+      "modId": "sablecompanion",
+      "version": "1.6.0",
+      "file": "libs/sable-companion-common-1.21.1-1.6.0.jar",
+      "extractedFrom": "libs/sable-neoforge-1.21.1-2.0.6.jar!/META-INF/jarjar/sable-companion-common-1.21.1-1.6.0.jar",
+      "gradleConfiguration": "compileOnly",
+      "sizeBytes": 35444,
+      "sha256": "873633e35046e3761b277ff8a1ecad0d55d9a3014fa81a0b084c9aecba1f3bed"
+    },
+    {
+      "id": "ponder",
+      "name": "Ponder (includes Catnip)",
+      "modId": "ponder",
+      "version": "1.0.82+mc1.21.1",
+      "file": "libs/ponder-neoforge-1.0.82+mc1.21.1.jar",
+      "extractedFrom": "libs/create-1.21.1-6.0.10 (1).jar!/META-INF/jarjar/ponder-neoforge-1.0.82+mc1.21.1.jar",
+      "gradleConfiguration": "compileOnly",
+      "sizeBytes": 820109,
+      "sha256": "0cf4611ad853042b689ac386184c5bbe02950efcffddb49e5f604e82baddb0dc"
+    },
+    {
       "id": "create_aeronautics_bundled",
       "name": "Create Aeronautics Bundled (includes Create Simulated)",
       "modId": "aeronautics_bundled",
