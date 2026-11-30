@@ -167,6 +167,8 @@ public final class TrainPhysicsBridge implements CartStateStore {
         int lastAppliedSubstepIdx = -1;
         CommandStatus lastStatus = CommandStatus.MISS;
         double lastMeasuredSpeedBps;
+        double rawDriverTargetSpeedBps;
+        boolean rawDriverPowered;
 
         TrainSlot(UUID trainId) {
             this.trainId = trainId;
@@ -255,6 +257,20 @@ public final class TrainPhysicsBridge implements CartStateStore {
     public double getLastMeasuredSpeedBps(UUID trainId) {
         TrainSlot slot = slots.get(trainId);
         return slot == null ? 0.0 : slot.lastMeasuredSpeedBps;
+    }
+
+    /**
+     * Returns the signed Loconautics driver target speed (blocks/s along {@code +railTangent})
+     * captured at {@code HIGH} priority BEFORE HSR bypass overwrites {@code train.targetSpeed}.
+     */
+    public double getRawDriverTargetSpeedBps(UUID trainId) {
+        TrainSlot slot = slots.get(trainId);
+        return slot == null ? 0.0 : slot.rawDriverTargetSpeedBps;
+    }
+
+    public boolean isRawDriverPowered(UUID trainId) {
+        TrainSlot slot = slots.get(trainId);
+        return slot != null && slot.rawDriverPowered;
     }
 
     /**
@@ -532,6 +548,12 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 }
             }
 
+            // Capture Loconautics driver intent on substep 0 BEFORE HSR HIGH bypass zeroes targetSpeed/powered
+            if (substepIdx == 0) {
+                slot.rawDriverPowered = train.isPowered();
+                slot.rawDriverTargetSpeedBps = train.isPowered() ? (train.targetSpeed() * 20.0) : 0.0;
+            }
+
             // Optional test-bench virtual throttle (only in HSR_PROTECTION; strictly overridden by HIGH bypass below)
             if (mode == ControlMode.HSR_PROTECTION && slot.testDriveSpeedBps != null) {
                 double driveBps = slot.testDriveSpeedBps;
@@ -540,6 +562,10 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 train.setBraked(false);
                 train.setServoBrake(false);
                 train.setTargetSpeed((driveBps * sign) / 20.0);
+                if (substepIdx == 0) {
+                    slot.rawDriverPowered = true;
+                    slot.rawDriverTargetSpeedBps = driveBps * sign;
+                }
             }
 
             // Handle one-shot test launch speed injection cleanly before Loconautics readBackSpeed

@@ -145,7 +145,9 @@ public final class Phase0aOrchestrator {
 
         // 2. Update TrackCursor (derailment preserves last occupancy without re-projection)
         TrackCursor cursor = cursors.computeIfAbsent(trainId, id -> new TrackCursor());
-        cursor.update(train, subLevel, signedSpeedBps);
+        double rawDriverTargetBps = physicsBridge.getRawDriverTargetSpeedBps(trainId);
+        boolean allowStandstillSwitch = !preloader.isPermitFrozen(trainId) && !telemetryLogger.isRecording();
+        cursor.update(train, subLevel, signedSpeedBps, rawDriverTargetBps, allowStandstillSwitch);
 
         // 3. Update SplineChunkPreloader (Tier 1 kept after stop, Sticky Permit Tier 2, propagated effective chunks, d_ready)
         SplineChunkPreloader.PreloadSnapshot preload = preloader.update(level, trainId, cursor, obsTick, isStopped);
@@ -344,6 +346,20 @@ public final class Phase0aOrchestrator {
         return ids.size();
     }
 
+    public int flipDirectionAll() {
+        List<UUID> ids = activeTrainIds();
+        int flipped = 0;
+        double stopThreshold = Phase0aConfig.stopSpeedThresholdBps();
+        for (UUID id : ids) {
+            TrackCursor cursor = cursors.get(id);
+            if (cursor != null && physicsBridge.getLastMeasuredSpeedBps(id) <= stopThreshold) {
+                cursor.flipTravelSign();
+                flipped++;
+            }
+        }
+        return flipped;
+    }
+
     public String formatStatus() {
         StringBuilder sb = new StringBuilder();
         sb.append(String.format(
@@ -374,7 +390,16 @@ public final class Phase0aOrchestrator {
                     .append("/").append(physicsBridge.getLiveGeneration(id))
                     .append(String.format(Locale.ROOT, " v=%.2fb/s", physicsBridge.getLastMeasuredSpeedBps(id)));
             if (c != null) {
-                sb.append(String.format(Locale.ROOT, " tip_s=%.2f derailed=%s", c.tipS(), c.isDerailed()));
+                Vector3d td = c.travelDirCopy();
+                sb.append(String.format(
+                        Locale.ROOT,
+                        " dir=(%.1f,%.1f) sign=%+d tip_s=%.2f derailed=%s",
+                        td.x,
+                        td.z,
+                        c.lastTravelSign(),
+                        c.tipS(),
+                        c.isDerailed()
+                ));
             }
             if (p != null) {
                 sb.append(String.format(

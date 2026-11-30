@@ -212,6 +212,16 @@ public final class Phase0aCommands {
                                             ctx.getSource().sendSuccess(() -> Component.literal("[Phase0A] " + status), false);
                                             return 1;
                                         }))
+                                // /btdebug phase0a flip_dir (flip travel lookahead direction while stopped)
+                                .then(Commands.literal("flip_dir")
+                                        .executes(ctx -> {
+                                            int flipped = orchestrator.flipDirectionAll();
+                                            ctx.getSource().sendSuccess(
+                                                    () -> Component.literal("[Phase0A] Flipped travel direction for " + flipped + " stopped train(s)."),
+                                                    true
+                                            );
+                                            return flipped;
+                                        }))
                                 // /btdebug phase0a build_track <length> (pre-test straight track world setup ONLY)
                                 .then(Commands.literal("build_track")
                                         .then(Commands.argument("length", IntegerArgumentType.integer(16, 10000))

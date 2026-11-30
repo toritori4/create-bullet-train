@@ -1,5 +1,6 @@
 package com.example.bullettrain.control;
 
+import com.example.bullettrain.config.Phase0aConfig;
 import com.lycoris.loconautics.trainphysics.SableTrain;
 import com.lycoris.loconautics.trainphysics.drive.SableTrainDriver;
 import com.lycoris.loconautics.trainphysics.rail.RailCarriage;
@@ -110,6 +111,15 @@ public final class TrackCursor {
         return lastTravelSign;
     }
 
+    public int flipTravelSign() {
+        this.lastTravelSign = -this.lastTravelSign;
+        return this.lastTravelSign;
+    }
+
+    public void setTravelSign(int sign) {
+        this.lastTravelSign = sign >= 0 ? 1 : -1;
+    }
+
     public Vector3d travelDirCopy() {
         return new Vector3d(travelDir);
     }
@@ -146,7 +156,13 @@ public final class TrackCursor {
     /**
      * Updates this cursor from the current main-thread observation of {@code train} and {@code subLevel}.
      */
-    public void update(SableTrain train, @Nullable ServerSubLevel subLevel, double signedSpeedBps) {
+    public void update(
+            SableTrain train,
+            @Nullable ServerSubLevel subLevel,
+            double signedSpeedBps,
+            double rawDriverTargetBps,
+            boolean allowStandstillDirectionSwitch
+    ) {
         this.traversedEdgesSinceLastTick = List.of();
         ResourceKey<Level> currentDim = train.level().dimension();
 
@@ -182,14 +198,18 @@ public final class TrackCursor {
             return;
         }
 
+        boolean isStopped = Math.abs(signedSpeedBps) <= Phase0aConfig.stopSpeedThresholdBps();
         Vector3d railTan = SableTrainDriver.railTangent(car);
         if (railTan != null && railTan.lengthSquared() > 1.0e-9) {
             railTan.normalize();
-            if (Math.abs(signedSpeedBps) > 0.05) {
+            if (!isStopped) {
                 this.lastTravelSign = signedSpeedBps > 0.0 ? 1 : -1;
+            } else if (allowStandstillDirectionSwitch && Math.abs(rawDriverTargetBps) > 0.05) {
+                // While stopped (not frozen), honor the driver's commanded direction (e.g. reversing away from a buffer stop)
+                this.lastTravelSign = rawDriverTargetBps > 0.0 ? 1 : -1;
             } else if (Math.abs(train.speed()) > 1.0e-4) {
                 this.lastTravelSign = train.speed() > 0.0 ? 1 : -1;
-            } else if (Math.abs(train.targetSpeed()) > 1.0e-4) {
+            } else if (allowStandstillDirectionSwitch && Math.abs(train.targetSpeed()) > 1.0e-4) {
                 this.lastTravelSign = train.targetSpeed() > 0.0 ? 1 : -1;
             }
             this.travelDir.set(railTan).mul(this.lastTravelSign);
@@ -197,6 +217,24 @@ public final class TrackCursor {
 
         TravellingPoint leading = carriage.leading();
         TravellingPoint trailing = carriage.trailing();
+
+        // If stopped near a physical dead-end (not frozen/recording) with no throttle, prefer the open track direction
+        // so a train spawned or rerailed near a terminus buffer does not deadlock facing the buffer.
+        if (isStopped && allowStandstillDirectionSwitch && Math.abs(rawDriverTargetBps) <= 0.05
+                && railTan != null && railTan.lengthSquared() > 1.0e-9) {
+            double margin = Phase0aConfig.marginM();
+            double probeLimit = margin + 32.0;
+            double fwdPhysical = measurePhysicalTrackAhead(currentGraph, leading, trailing, this.travelDir, probeLimit);
+            if (fwdPhysical < margin + 1.0) {
+                Vector3d oppDir = new Vector3d(this.travelDir).negate();
+                double oppPhysical = measurePhysicalTrackAhead(currentGraph, leading, trailing, oppDir, probeLimit);
+                if (oppPhysical > margin + 8.0 && oppPhysical > fwdPhysical + 8.0) {
+                    this.lastTravelSign = -this.lastTravelSign;
+                    this.travelDir.set(oppDir);
+                }
+            }
+        }
+
         TravellingPoint frontPoint = selectFrontPoint(currentGraph, leading, trailing, this.travelDir);
         if (frontPoint == null || frontPoint.edge == null || frontPoint.node1 == null || frontPoint.node2 == null) {
             this.derailed = true;
@@ -287,6 +325,39 @@ public final class TrackCursor {
             this.noseEdge = currentEdge;
             this.noseS = currentS;
         }
+    }
+
+    private static double measurePhysicalTrackAhead(
+            TrackGraph graph,
+            @Nullable TravellingPoint leading,
+            @Nullable TravellingPoint trailing,
+            Vector3d dir,
+            double maxProbeDistance
+    ) {
+        TravellingPoint fp = selectFrontPoint(graph, leading, trailing, dir);
+        if (fp == null || fp.edge == null || fp.node1 == null || fp.node2 == null) {
+            return 0.0;
+        }
+        TrackEdge rawEdge = fp.edge;
+        double edgeLen = rawEdge.getLength();
+        double rawPos = Math.max(0.0, Math.min(edgeLen, fp.position));
+        Vec3 rawDir = rawEdge.getDirection(true);
+        double align = rawDir.x * dir.x + rawDir.y * dir.y + rawDir.z * dir.z;
+
+        DirectedTrackEdge oriented;
+        double startS;
+        if (align >= 0.0) {
+            oriented = new DirectedTrackEdge(rawEdge);
+            startS = rawPos;
+        } else {
+            TrackEdge rev = findReverseEdge(graph, rawEdge);
+            if (rev == null) {
+                return 0.0;
+            }
+            oriented = new DirectedTrackEdge(rev);
+            startS = Math.max(0.0, Math.min(rev.getLength(), rev.getLength() - rawPos));
+        }
+        return advanceAlongGraph(graph, oriented, startS, maxProbeDistance).traveledDistance();
     }
 
     @Nullable
