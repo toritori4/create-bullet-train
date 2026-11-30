@@ -1,0 +1,13 @@
+{
+  "itemGroup.bullet_train": "Example Mod Tab",
+  "block.bullet_train.example_block": "Example Block",
+  "item.bullet_train.example_item": "Example Item",
+
+  "bullet_train.configuration.title": "Create:Bullet Train Configs",
+  "bullet_train.configuration.section.bullet_train.common.toml": "Create:Bullet Train Configs",
+  "bullet_train.configuration.section.bullet_train.common.toml.title": "Create:Bullet Train Configs",
+  "bullet_train.configuration.items": "Item List",
+  "bullet_train.configuration.logDirtBlock": "Log Dirt Block",
+  "bullet_train.configuration.magicNumberIntroduction": "Magic Number Text",
+  "bullet_train.configuration.magicNumber": "Magic Number"
+}
