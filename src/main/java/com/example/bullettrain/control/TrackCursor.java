@@ -207,9 +207,9 @@ public final class TrackCursor {
             } else if (allowStandstillDirectionSwitch && Math.abs(rawDriverTargetBps) > 0.05) {
                 // While stopped (not frozen), honor the driver's commanded direction (e.g. reversing away from a buffer stop)
                 this.lastTravelSign = rawDriverTargetBps > 0.0 ? 1 : -1;
-            } else if (Math.abs(train.speed()) > 1.0e-4) {
+            } else if (Math.abs(train.speed() * 20.0) > Phase0aConfig.stopSpeedThresholdBps()) {
                 this.lastTravelSign = train.speed() > 0.0 ? 1 : -1;
-            } else if (allowStandstillDirectionSwitch && Math.abs(train.targetSpeed()) > 1.0e-4) {
+            } else if (allowStandstillDirectionSwitch && Math.abs(train.targetSpeed() * 20.0) > 0.05) {
                 this.lastTravelSign = train.targetSpeed() > 0.0 ? 1 : -1;
             }
             this.travelDir.set(railTan).mul(this.lastTravelSign);

@@ -10,6 +10,7 @@ import com.lycoris.loconautics.trainphysics.state.CartEvent;
 import com.lycoris.loconautics.trainphysics.state.CartLifecycle;
 import com.lycoris.loconautics.trainphysics.state.CartStateStore;
 import com.lycoris.loconautics.trainphysics.state.SableTrainRegistry;
+import com.lycoris.loconautics.trainphysics.wheels.GhostWheelBodies;
 import dev.ryanhcode.sable.api.physics.force.ForceTotal;
 import dev.ryanhcode.sable.api.physics.handle.RigidBodyHandle;
 import dev.ryanhcode.sable.api.physics.mass.MassData;
@@ -580,7 +581,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
                             status
                     );
                 } else {
-                    applyInitialSpeedSafely(train, subLevel, launchBps, slot.latestObs);
+                    applyInitialSpeedSafely(container, train, subLevel, launchBps, slot.latestObs);
                 }
             }
 
@@ -692,7 +693,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
                     double targetBrake = plan.effectiveBrakeAccel();
                     if (targetBrake > 0.0) {
                         appliedBrake = targetBrake;
-                        applyBrakingOrHoldingImpulse(train, subLevel, handle, axis, relVel, vAlongAxis, speedBps, targetBrake, dt, isStopped);
+                        applyBrakingOrHoldingImpulse(container, train, subLevel, handle, axis, relVel, vAlongAxis, speedBps, targetBrake, dt, isStopped);
                     }
                 } else if (plan.command() != null) {
                     // Normal HSR_PROTECTION cruise (Loconautics driving; zero extra HSR impulse)
@@ -713,6 +714,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
     }
 
     private void applyBrakingOrHoldingImpulse(
+            ServerSubLevelContainer container,
             SableTrain train,
             ServerSubLevel subLevel,
             RigidBodyHandle handle,
@@ -724,37 +726,63 @@ public final class TrainPhysicsBridge implements CartStateStore {
             double dt,
             boolean isStopped
     ) {
-        double mass = resolveMass(subLevel);
-        Vector3d impulseWorld = null;
-
+        // Compute uniform world-space velocity change dv_world to apply across BOTH the carriage SubLevel
+        // and all rigidly-jointed Loconautics GhostWheelBodies (preventing wheel inertia from absorbing ~23% of b_min).
+        Vector3d dvWorld = null;
         if (!isStopped) {
             double actualDecel = Math.min(brakeAccel, speedBps / dt);
             if (axis != null) {
                 double sign = Math.signum(vAlongAxis);
-                impulseWorld = new Vector3d(axis).mul(-mass * actualDecel * dt * sign);
+                dvWorld = new Vector3d(axis).mul(-actualDecel * dt * sign);
             } else if (relVel.lengthSquared() > 1.0e-12) {
-                impulseWorld = new Vector3d(relVel).normalize().mul(-mass * actualDecel * dt);
+                dvWorld = new Vector3d(relVel).normalize().mul(-actualDecel * dt);
             }
         } else {
             // Holding brake at standstill: cancel residual velocity without reversing direction
             if (axis != null && Math.abs(vAlongAxis) > 1.0e-6) {
-                impulseWorld = new Vector3d(axis).mul(-mass * vAlongAxis);
+                dvWorld = new Vector3d(axis).mul(-vAlongAxis);
             } else if (relVel.lengthSquared() > 1.0e-12) {
-                impulseWorld = new Vector3d(relVel).mul(-mass);
+                dvWorld = new Vector3d(relVel).mul(-1.0);
             }
             if (Math.abs(train.speed()) > 1.0e-6) {
                 train.setSpeed(0.0);
             }
         }
 
-        if (impulseWorld != null && impulseWorld.lengthSquared() > 1.0e-18) {
-            Vector3d impulseLocal = new Quaterniond(subLevel.logicalPose().orientation())
-                    .conjugate()
-                    .transform(impulseWorld, new Vector3d());
-            ForceTotal forceTotal = new ForceTotal();
-            forceTotal.applyLinearImpulse(impulseLocal);
-            handle.applyForcesAndReset(forceTotal);
+        if (dvWorld == null || dvWorld.lengthSquared() <= 1.0e-18) {
+            return;
         }
+
+        applyDeltaVelocityAsImpulse(subLevel, handle, dvWorld);
+
+        // Apply matching per-body mass * dvWorld impulse to every attached GhostWheelBody rigid body
+        for (UUID wheelId : GhostWheelBodies.wheelBodiesOf(subLevel.getUniqueId())) {
+            SubLevel wheelRaw = container.getSubLevel(wheelId);
+            if (wheelRaw instanceof ServerSubLevel wheelSub && !wheelSub.isRemoved()) {
+                RigidBodyHandle wheelHandle = RigidBodyHandle.of(wheelSub);
+                if (wheelHandle != null) {
+                    applyDeltaVelocityAsImpulse(wheelSub, wheelHandle, dvWorld);
+                }
+            }
+        }
+    }
+
+    private static void applyDeltaVelocityAsImpulse(
+            ServerSubLevel targetSub,
+            RigidBodyHandle targetHandle,
+            Vector3d dvWorld
+    ) {
+        double mass = resolveMass(targetSub);
+        Vector3d impulseWorld = new Vector3d(dvWorld).mul(mass);
+        if (impulseWorld.lengthSquared() <= 1.0e-18) {
+            return;
+        }
+        Vector3d impulseLocal = new Quaterniond(targetSub.logicalPose().orientation())
+                .conjugate()
+                .transform(impulseWorld, new Vector3d());
+        ForceTotal forceTotal = new ForceTotal();
+        forceTotal.applyLinearImpulse(impulseLocal);
+        targetHandle.applyForcesAndReset(forceTotal);
     }
 
     private void recordTelemetryRow(
@@ -814,6 +842,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
     }
 
     private static void applyInitialSpeedSafely(
+            ServerSubLevelContainer container,
             SableTrain train,
             ServerSubLevel subLevel,
             double targetSpeedBps,
@@ -837,6 +866,19 @@ public final class TrainPhysicsBridge implements CartStateStore {
         Vector3d deltaVel = new Vector3d(tangent).mul(signedTargetBps - currentAlong);
 
         handle.addLinearAndAngularVelocity(deltaVel, new Vector3d());
+        // Match linear velocity on all attached GhostWheelBodies so hinge constraints do not absorb launch momentum
+        for (UUID wheelId : GhostWheelBodies.wheelBodiesOf(subLevel.getUniqueId())) {
+            SubLevel wheelRaw = container.getSubLevel(wheelId);
+            if (wheelRaw instanceof ServerSubLevel wheelSub && !wheelSub.isRemoved()) {
+                RigidBodyHandle wheelHandle = RigidBodyHandle.of(wheelSub);
+                if (wheelHandle != null) {
+                    Vector3d wVel = wheelHandle.getLinearVelocity(new Vector3d());
+                    double wAlong = new Vector3d(wVel).sub(railVel).dot(tangent);
+                    Vector3d wDelta = new Vector3d(tangent).mul(signedTargetBps - wAlong);
+                    wheelHandle.addLinearAndAngularVelocity(wDelta, new Vector3d());
+                }
+            }
+        }
         // Synchronize SableTrain#speed (blocks/tick) so Loconautics READBACK_CAP does not oppose the launch
         train.setSpeed(signedTargetBps / 20.0);
     }

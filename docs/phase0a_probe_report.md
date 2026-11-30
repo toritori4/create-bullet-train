@@ -303,3 +303,7 @@ Sable `2.0.6` および `sable_rapier` `2.0.6` の全クラス・JNI 定義を�
    - 本環境の既定 `JAVA_HOME` が JDK 8 を指していたため、Gradle 9.2.1 実行時は `JAVA_HOME` を JDK 21（`C:\Program Files\Java\jdk-21`）へ指定して `./gradlew build` の成功を確認済み。
 4. **ドキュメントファイル名の差異:**
    - `AGENTS.md` 記載の `docs/spec_v1.2.md` / `docs/phase0a_instructions.md` は、リポジトリ内ではそれぞれ `docs/create_bullet_train_v1_2.md` / `docs/antigravity_phase_0a.md` として配置されている。
+5. **Step 2 初回実測による追補（`GhostWheelBodies` の並進慣性結合）:**
+   - 公開 API `com.lycoris.loconautics.trainphysics.wheels.GhostWheelBodies#wheelBodiesOf(java.util.UUID) : java.util.List<java.util.UUID>` で取得できるゴースト車輪 SubLevel 群が、`LOCKED_AXES = [LINEAR_X, LINEAR_Y, LINEAR_Z]` の Rapier ジョイントで車体 SubLevel に剛結されている。
+   - 軽量単行車両（車体質量 `17.0` に対し車輪群の合算質量 `≈ 5.2`）で車体 SubLevel のみに制動力積 `-m_car * b_min * dt` を適用すると、ジョイント拘束により並進運動量が車輪剛体へ分配され、実効減速度が `m_car / (m_car + m_wheels) ≈ 76.6%`（`6.00 -> 4.593 b/s²`）へ低下する現象を `0A-T1` 初回実測で確認した。
+   - 対策: `TrainPhysicsBridge` で制動・保持力積および初期速度注入を、車体 SubLevel と `GhostWheelBodies.wheelBodiesOf(subLevel.getUniqueId())` の全剛体へ各剛体質量に応じた同一 `dv_world` で同時適用する方式へ修正し、`b_min` の厳密保証とジョイント衝撃ゼロを両立した。
