@@ -680,10 +680,17 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             if (!dim.equals(slot.dimension)) {
                 continue;
             }
+            // MinecraftServer#tickServer increments tickCount between HEAD (AddToElectricGraphEvent)
+            // and TAIL (FinishElectricSimulationEvent), so currentTick is typically injectedTick + 1.
             ActiveInjection inj = slot.activeInjection;
-            if (inj == null || inj.injectedTick() != currentTick) {
+            if (inj == null) {
                 continue;
             }
+            long tickDelta = currentTick - inj.injectedTick();
+            if (tickDelta < 0L || tickDelta > 1L) {
+                continue;
+            }
+            slot.activeInjection = null;
 
             // 1. Verify 2-stage BBM Break deletion reflection in the actually solved graph
             if (inj.isBreakStage()) {
