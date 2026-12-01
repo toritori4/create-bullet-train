@@ -1,8 +1,10 @@
 package com.example.bullettrain;
 
 import com.example.bullettrain.config.Phase0aConfig;
+import com.example.bullettrain.config.Phase0bConfig;
 import com.example.bullettrain.control.Phase0aOrchestrator;
 import com.example.bullettrain.debug.Phase0aCommands;
+import com.example.bullettrain.debug.Phase0bCommands;
 import com.mojang.logging.LogUtils;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -15,9 +17,10 @@ import org.slf4j.Logger;
 /**
  * Create : Bullet Train ({@code bullet_train}) entry point.
  *
- * <p>Phase 0A scope: safety stopping envelope, chunk preloading &amp; Sticky Permit,
- * Sable/Loconautics physics boundary bridge (zero Mixins), telemetry logger, and debug commands.
- * CEE, cant rendering, GUI, tilting, and ATC/ATO are intentionally excluded in Phase 0A.
+ * <p>Phase 0A + Phase 0B scope: safety stopping envelope, chunk preloading &amp; Sticky Permit,
+ * Sable/Loconautics physics boundary bridge (zero Mixins), non-blocking CEE 1.1.4 async circuit
+ * bridge ({@code AddToElectricGraphEvent} / {@code FinishElectricSimulationEvent}), 3D sweep
+ * pantograph, 2-stage Break-Before-Make, telemetry loggers, and debug commands.
  */
 @Mod(CreateBulletTrain.MODID)
 public class CreateBulletTrain {
@@ -26,19 +29,23 @@ public class CreateBulletTrain {
 
     private final Phase0aOrchestrator phase0aOrchestrator;
     private final Phase0aCommands phase0aCommands;
+    private final Phase0bCommands phase0bCommands;
 
     public CreateBulletTrain(IEventBus modEventBus, ModContainer modContainer) {
         modContainer.registerConfig(ModConfig.Type.COMMON, Phase0aConfig.SPEC, "bullet_train-phase0a.toml");
+        modContainer.registerConfig(ModConfig.Type.COMMON, Phase0bConfig.SPEC, "bullet_train-phase0b.toml");
 
         this.phase0aOrchestrator = new Phase0aOrchestrator();
         this.phase0aCommands = new Phase0aCommands(this.phase0aOrchestrator);
+        this.phase0bCommands = new Phase0bCommands(this.phase0aOrchestrator);
 
         modEventBus.addListener(this::onCommonSetup);
 
         this.phase0aOrchestrator.registerEvents();
         NeoForge.EVENT_BUS.addListener(this.phase0aCommands::onRegisterCommands);
+        NeoForge.EVENT_BUS.addListener(this.phase0bCommands::onRegisterCommands);
 
-        LOGGER.info("[Phase0A] Initialized Create : Bullet Train ({})", MODID);
+        LOGGER.info("[Phase0B] Initialized Create : Bullet Train ({})", MODID);
     }
 
     private void onCommonSetup(FMLCommonSetupEvent event) {

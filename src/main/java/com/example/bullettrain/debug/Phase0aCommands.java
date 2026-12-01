@@ -235,7 +235,7 @@ public final class Phase0aCommands {
 
     private int executeBuildTrack(CommandSourceStack source, int length) {
         // Safety guard (Guardrail #1): NEVER allow track world mutation during recording or train motion
-        if (orchestrator.telemetryLogger().isRecording()) {
+        if (orchestrator.telemetryLogger().isRecording() || orchestrator.phase0bTelemetryLogger().isRecording()) {
             source.sendFailure(Component.literal(
                     "[Phase0A] Refused build_track: telemetry recording is active. Stop recording before world setup."
             ));

@@ -162,6 +162,13 @@ public final class ProtectionEnvelopeController {
                 state.stableMarginTicks = 0;
                 return new EnvelopeDecision(0.0, bMin, envV, dStopWithTraction, true, true, 0);
             }
+            if (permitFrozen) {
+                // Phase 0B carry-over fix (docs/phase-b-instructions.md §1.3):
+                // While permitFrozen is active after braking has latched, NEVER coast before standstill;
+                // maintain guaranteed protective braking b_min all the way down to isStopped -> stoppedLockout.
+                state.stableMarginTicks = 0;
+                return new EnvelopeDecision(0.0, bMin, envV, dStopWithTraction, true, false, 0);
+            }
             if (forwardPermitValid) {
                 state.stableMarginTicks++;
                 if (state.stableMarginTicks >= hysteresisTicks) {

@@ -17,13 +17,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ChunkLevel;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.TicketType;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 
@@ -73,6 +76,10 @@ public final class SplineChunkPreloader {
             double dReady,
             double permitEndS,
             int effectiveLoadedChunks,
+            int baselineLoadedChunks,
+            int hsrAddedChunks,
+            int tier1EffectiveChunks,
+            int tier2EffectiveChunks,
             int tier1ChunkCount,
             int tier2ChunkCount,
             boolean permitFrozen,
@@ -102,6 +109,8 @@ public final class SplineChunkPreloader {
     private final Map<UUID, TrainPreloadState> trainStates = new HashMap<>();
     // Per-dimension union refcounts of chunks kept loaded by our region tickets (level <= ChunkLevel.MAX_LEVEL)
     private final Map<ResourceKey<Level>, Long2IntOpenHashMap> effectiveLoadedRefCounts = new HashMap<>();
+    private final Map<ResourceKey<Level>, Long2IntOpenHashMap> tier1EffectiveRefCounts = new HashMap<>();
+    private final Map<ResourceKey<Level>, Long2IntOpenHashMap> tier2EffectiveRefCounts = new HashMap<>();
     // Per-dimension chunk -> first tick when FULL + inBlockTickingRange became simultaneously true
     private final Map<ResourceKey<Level>, Long2LongOpenHashMap> chunkReadySinceTicks = new HashMap<>();
 
@@ -174,6 +183,74 @@ public final class SplineChunkPreloader {
             total += map.size();
         }
         return total;
+    }
+
+    public int getTier1EffectiveLoadedChunks() {
+        int total = 0;
+        for (Long2IntOpenHashMap map : tier1EffectiveRefCounts.values()) {
+            total += map.size();
+        }
+        return total;
+    }
+
+    public int getTier2EffectiveLoadedChunks() {
+        int total = 0;
+        for (Long2IntOpenHashMap map : tier2EffectiveRefCounts.values()) {
+            total += map.size();
+        }
+        return total;
+    }
+
+    /**
+     * Separates {@code level}'s total loaded chunks into non-HSR baseline chunks and net chunks
+     * loaded exclusively due to HSR tickets (excluding overlap with spawn chunks and online players).
+     *
+     * <p>Guarantees {@code baseline + hsrAdded == totalLevelLoaded}.
+     */
+    private int computeHsrAddedChunks(ServerLevel level, ResourceKey<Level> dim) {
+        Long2IntOpenHashMap hsrChunks = effectiveLoadedRefCounts.get(dim);
+        int totalLoaded = level.getChunkSource().getLoadedChunksCount();
+        if (hsrChunks == null || hsrChunks.isEmpty() || totalLoaded <= 0) {
+            return 0;
+        }
+
+        BlockPos spawnPos = level.getSharedSpawnPos();
+        int spawnCx = spawnPos.getX() >> 4;
+        int spawnCz = spawnPos.getZ() >> 4;
+        int spawnRule = level.getGameRules().getInt(GameRules.RULE_SPAWN_CHUNK_RADIUS);
+        int spawnRadius = spawnRule > 0 ? (spawnRule + 1 + ChunkLevel.RADIUS_AROUND_FULL_CHUNK) : -1;
+
+        List<ServerPlayer> players = level.players();
+        int playerRadius = level.getServer().getPlayerList().getViewDistance() + 1 + ChunkLevel.RADIUS_AROUND_FULL_CHUNK;
+        int[] playerCx = new int[players.size()];
+        int[] playerCz = new int[players.size()];
+        for (int i = 0; i < players.size(); i++) {
+            ChunkPos cp = players.get(i).chunkPosition();
+            playerCx[i] = cp.x;
+            playerCz[i] = cp.z;
+        }
+
+        int added = 0;
+        LongIterator it = hsrChunks.keySet().iterator();
+        while (it.hasNext()) {
+            long posLong = it.nextLong();
+            int cx = ChunkPos.getX(posLong);
+            int cz = ChunkPos.getZ(posLong);
+            if (spawnRadius >= 0 && Math.max(Math.abs(cx - spawnCx), Math.abs(cz - spawnCz)) <= spawnRadius) {
+                continue;
+            }
+            boolean coveredByPlayer = false;
+            for (int i = 0; i < playerCx.length; i++) {
+                if (Math.max(Math.abs(cx - playerCx[i]), Math.abs(cz - playerCz[i])) <= playerRadius) {
+                    coveredByPlayer = true;
+                    break;
+                }
+            }
+            if (!coveredByPlayer) {
+                added++;
+            }
+        }
+        return Math.min(added, totalLoaded);
     }
 
     public int getTier1ChunkCount(UUID trainId) {
@@ -311,10 +388,18 @@ public final class SplineChunkPreloader {
             state.lastDReady = rawDReady;
         }
 
+        int totalLevelLoaded = level.getChunkSource().getLoadedChunksCount();
+        int hsrAddedChunks = computeHsrAddedChunks(level, dim);
+        int baselineLoadedChunks = Math.max(0, totalLevelLoaded - hsrAddedChunks);
+
         return new PreloadSnapshot(
                 state.lastDReady,
                 state.lastPermitEndS,
                 getEffectiveLoadedChunks(),
+                baselineLoadedChunks,
+                hsrAddedChunks,
+                getTier1EffectiveLoadedChunks(),
+                getTier2EffectiveLoadedChunks(),
                 state.tier1Chunks.size(),
                 state.tier2StickyChunks.size(),
                 state.permitFrozen,
@@ -352,6 +437,8 @@ public final class SplineChunkPreloader {
             it.remove();
         }
         effectiveLoadedRefCounts.clear();
+        tier1EffectiveRefCounts.clear();
+        tier2EffectiveRefCounts.clear();
         chunkReadySinceTicks.clear();
     }
 
@@ -563,11 +650,14 @@ public final class SplineChunkPreloader {
         chunkSource.addRegionTicket(HSR_CHUNK_TICKET, new ChunkPos(cx, cz), distance, new TrainTicketKey(trainId, tier));
 
         Long2IntOpenHashMap refCounts = effectiveLoadedRefCounts.computeIfAbsent(dim, k -> new Long2IntOpenHashMap());
+        Long2IntOpenHashMap tierRefCounts = (tier == TIER_1_OCCUPANCY ? tier1EffectiveRefCounts : tier2EffectiveRefCounts)
+                .computeIfAbsent(dim, k -> new Long2IntOpenHashMap());
         int radius = effectiveLoadedRadius(distance);
         for (int dx = -radius; dx <= radius; dx++) {
             for (int dz = -radius; dz <= radius; dz++) {
                 long posLong = ChunkPos.asLong(cx + dx, cz + dz);
                 refCounts.addTo(posLong, 1);
+                tierRefCounts.addTo(posLong, 1);
             }
         }
     }
@@ -583,11 +673,15 @@ public final class SplineChunkPreloader {
         int cx = ChunkPos.getX(chunkLong);
         int cz = ChunkPos.getZ(chunkLong);
         chunkSource.removeRegionTicket(HSR_CHUNK_TICKET, new ChunkPos(cx, cz), distance, new TrainTicketKey(trainId, tier));
-        decrementEffectiveCoverage(dim, cx, cz, distance);
+        decrementEffectiveCoverage(dim, tier, cx, cz, distance);
     }
 
-    private void decrementEffectiveCoverage(ResourceKey<Level> dim, int cx, int cz, int distance) {
-        Long2IntOpenHashMap refCounts = effectiveLoadedRefCounts.get(dim);
+    private void decrementEffectiveCoverage(ResourceKey<Level> dim, int tier, int cx, int cz, int distance) {
+        decrementCoverageMap(effectiveLoadedRefCounts.get(dim), cx, cz, distance);
+        decrementCoverageMap((tier == TIER_1_OCCUPANCY ? tier1EffectiveRefCounts : tier2EffectiveRefCounts).get(dim), cx, cz, distance);
+    }
+
+    private static void decrementCoverageMap(Long2IntOpenHashMap refCounts, int cx, int cz, int distance) {
         if (refCounts == null) {
             return;
         }
@@ -628,14 +722,14 @@ public final class SplineChunkPreloader {
         LongIterator t1 = state.tier1Chunks.iterator();
         while (t1.hasNext()) {
             long c = t1.nextLong();
-            decrementEffectiveCoverage(dim, ChunkPos.getX(c), ChunkPos.getZ(c), TIER_1_TICKET_DISTANCE);
+            decrementEffectiveCoverage(dim, TIER_1_OCCUPANCY, ChunkPos.getX(c), ChunkPos.getZ(c), TIER_1_TICKET_DISTANCE);
         }
         state.tier1Chunks.clear();
 
         LongIterator t2 = state.tier2StickyChunks.keySet().iterator();
         while (t2.hasNext()) {
             long c = t2.nextLong();
-            decrementEffectiveCoverage(dim, ChunkPos.getX(c), ChunkPos.getZ(c), TIER_2_TICKET_DISTANCE);
+            decrementEffectiveCoverage(dim, TIER_2_PERMIT, ChunkPos.getX(c), ChunkPos.getZ(c), TIER_2_TICKET_DISTANCE);
         }
         state.tier2StickyChunks.clear();
     }

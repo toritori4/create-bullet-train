@@ -1,9 +1,14 @@
 package com.example.bullettrain.control;
 
 import com.example.bullettrain.CreateBulletTrain;
+import com.example.bullettrain.bridge.cee.CatenaryTapStrategy;
+import com.example.bullettrain.bridge.cee.CeeCircuitBridge;
+import com.example.bullettrain.bridge.cee.NeoForgeCeeCircuitBridge;
 import com.example.bullettrain.bridge.loconautics.TrainPhysicsBridge;
 import com.example.bullettrain.config.Phase0aConfig;
+import com.example.bullettrain.config.Phase0bConfig;
 import com.example.bullettrain.debug.Phase0aTelemetryLogger;
+import com.example.bullettrain.debug.Phase0bTelemetryLogger;
 import com.lycoris.loconautics.trainphysics.SableTrain;
 import com.lycoris.loconautics.trainphysics.drive.SableTrainDriver;
 import com.lycoris.loconautics.trainphysics.state.SableTrainRegistry;
@@ -24,6 +29,7 @@ import java.util.UUID;
 import javax.annotation.Nullable;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Mth;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
@@ -37,14 +43,39 @@ import org.joml.Vector3d;
  * and emits versioned {@link TrainPhysicsBridge.PhysicsCommand}s with {@code targetTick = obs_tick + 1}.
  */
 public final class Phase0aOrchestrator {
+
+    public enum BenchUpdateMode {
+        OFF,
+        RESIST,
+        TOPO;
+
+        public String wireName() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+    }
+
     private final SplineChunkPreloader preloader;
     private final ProtectionEnvelopeController envelopeController;
     private final Phase0aTelemetryLogger telemetryLogger;
+    private final Phase0bTelemetryLogger phase0bTelemetryLogger;
+    private final CeeCircuitBridge ceeBridge;
     private final TrainPhysicsBridge physicsBridge;
 
     private final Map<UUID, TrackCursor> cursors = new HashMap<>();
     private final Map<UUID, SplineChunkPreloader.PreloadSnapshot> lastPreloadSnapshots = new HashMap<>();
     private final Map<UUID, ProtectionEnvelopeController.EnvelopeDecision> lastDecisions = new HashMap<>();
+    private final Map<UUID, CeeCircuitBridge.Step15Observation> lastStep15 = new HashMap<>();
+    private final Map<UUID, CeeCircuitBridge.Phase4aEvaluation> lastPhase4a = new HashMap<>();
+
+    // Phase 0B per-train test bench states
+    private final Map<UUID, Double> benchLoadTargetsBps = new HashMap<>();
+    private final Map<UUID, Double> regenInjectTargetsW = new HashMap<>();
+    private final Map<UUID, Double> lastValidSignedVoltageV = new HashMap<>();
+    private final Map<UUID, Double> lastTotalMass = new HashMap<>();
+    private BenchUpdateMode benchUpdateMode = BenchUpdateMode.OFF;
+    @Nullable
+    private String manualBenchTag;
+    private double lastServerTickMs;
 
     private boolean registered;
 
@@ -52,7 +83,13 @@ public final class Phase0aOrchestrator {
         this.preloader = new SplineChunkPreloader();
         this.envelopeController = new ProtectionEnvelopeController();
         this.telemetryLogger = new Phase0aTelemetryLogger();
-        this.physicsBridge = new TrainPhysicsBridge(this.envelopeController, this.telemetryLogger);
+        this.phase0bTelemetryLogger = new Phase0bTelemetryLogger();
+        this.ceeBridge = new NeoForgeCeeCircuitBridge();
+        this.physicsBridge = new TrainPhysicsBridge(
+                this.envelopeController,
+                this.telemetryLogger,
+                this.phase0bTelemetryLogger
+        );
     }
 
     public void registerEvents() {
@@ -60,6 +97,7 @@ public final class Phase0aOrchestrator {
             return;
         }
         this.physicsBridge.registerEventListeners();
+        this.ceeBridge.registerEvents();
         NeoForge.EVENT_BUS.addListener(this::onLevelTickPost);
         NeoForge.EVENT_BUS.addListener(this::onServerStopping);
         registered = true;
@@ -81,6 +119,14 @@ public final class Phase0aOrchestrator {
         return telemetryLogger;
     }
 
+    public Phase0bTelemetryLogger phase0bTelemetryLogger() {
+        return phase0bTelemetryLogger;
+    }
+
+    public CeeCircuitBridge ceeBridge() {
+        return ceeBridge;
+    }
+
     public TrainPhysicsBridge physicsBridge() {
         return physicsBridge;
     }
@@ -96,6 +142,7 @@ public final class Phase0aOrchestrator {
         MinecraftServer server = level.getServer();
         long obsTick = server.getTickCount();
         long targetTick = obsTick + 1L;
+        this.lastServerTickMs = readLastCompletedTickMs(server);
         preloader.syncDefaultBudgetIfUnset();
 
         ServerSubLevelContainer container = SubLevelContainer.getContainer(level);
@@ -121,9 +168,16 @@ public final class Phase0aOrchestrator {
                 cursors.remove(id);
                 lastPreloadSnapshots.remove(id);
                 lastDecisions.remove(id);
+                lastStep15.remove(id);
+                lastPhase4a.remove(id);
+                benchLoadTargetsBps.remove(id);
+                regenInjectTargetsW.remove(id);
+                lastValidSignedVoltageV.remove(id);
+                lastTotalMass.remove(id);
                 preloader.removeTrain(level, id);
                 envelopeController.removeTrain(id);
                 physicsBridge.removeTrain(id);
+                ceeBridge.removeTrain(id);
             }
         }
     }
@@ -138,28 +192,47 @@ public final class Phase0aOrchestrator {
         UUID trainId = train.id();
         ServerSubLevel subLevel = container != null ? TrainPhysicsBridge.resolveSubLevel(container, train) : null;
 
-        // 1. Observe tangential speed (READ-ONLY; never writes to RigidBodyHandle here)
+        // =====================================================================
+        // Step 1: Observe rigid-body speed, railed state, mass, and TrackCursor
+        //         (READ-ONLY; never writes to RigidBodyHandle here)
+        // =====================================================================
         double signedSpeedBps = observeSignedSpeedBps(train, subLevel);
         double speedBps = Math.abs(signedSpeedBps);
         boolean isStopped = speedBps <= Phase0aConfig.stopSpeedThresholdBps();
+        boolean isRailed = !train.isDerailed() && !train.isTrackless();
+        double totalTrainMass = TrainPhysicsBridge.resolveTotalTrainMass(container, subLevel);
+        lastTotalMass.put(trainId, totalTrainMass);
 
-        // 2. Update TrackCursor (derailment preserves last occupancy without re-projection)
         TrackCursor cursor = cursors.computeIfAbsent(trainId, id -> new TrackCursor());
         double rawDriverTargetBps = physicsBridge.getRawDriverTargetSpeedBps(trainId);
-        boolean allowStandstillSwitch = !preloader.isPermitFrozen(trainId) && !telemetryLogger.isRecording();
+        boolean allowStandstillSwitch = !preloader.isPermitFrozen(trainId)
+                && !telemetryLogger.isRecording()
+                && !phase0bTelemetryLogger.isRecording();
         cursor.update(train, subLevel, signedSpeedBps, rawDriverTargetBps, allowStandstillSwitch);
 
-        // 3. Update SplineChunkPreloader (Tier 1 kept after stop, Sticky Permit Tier 2, propagated effective chunks, d_ready)
+        // =====================================================================
+        // Step 1.5: Pantograph 3D-sweep sensing, feeder check, and IMMEDIATE
+        //           circuitGeneration invalidation on disconnect / feeder switch
+        // =====================================================================
+        boolean ceeEnabled = Phase0bConfig.enabled();
+        CeeCircuitBridge.Step15Observation step15 = null;
+        if (ceeEnabled) {
+            step15 = ceeBridge.step15ObserveAndInvalidate(level, train, subLevel, isRailed && !cursor.isDerailed(), obsTick);
+            lastStep15.put(trainId, step15);
+        }
+
+        // =====================================================================
+        // Step 2: Dynamic chunk preloader & Phase 0A stopping protection envelope
+        //         (Protection ALWAYS outranks electrical propulsion)
+        // =====================================================================
         SplineChunkPreloader.PreloadSnapshot preload = preloader.update(level, trainId, cursor, obsTick, isStopped);
         lastPreloadSnapshots.put(trainId, preload);
 
-        // 4. Verify structural identity / generation continuity
         boolean forwardPermitValid = !preload.permitFrozen()
                 && !cursor.isDerailed()
                 && preload.dReady() > Phase0aConfig.marginM() + 1.0;
         physicsBridge.verifyStructuralIdentity(train, subLevel, isStopped, cursor.isDerailed(), forwardPermitValid);
 
-        // 5. Evaluate ProtectionEnvelopeController stopping equation
         boolean genPending = physicsBridge.isGenerationReestablishRequired(trainId);
         ProtectionEnvelopeController.EnvelopeDecision decision = envelopeController.evaluate(
                 trainId,
@@ -171,14 +244,132 @@ public final class Phase0aOrchestrator {
         );
         lastDecisions.put(trainId, decision);
 
-        // 6. Emit versioned PhysicsCommand for next tick (targetTick = obsTick + 1)
+        // =====================================================================
+        // Step 3 (Phase 4A): Non-blocking CEE snapshot consumption & TTL check
+        // =====================================================================
+        CeeCircuitBridge.Phase4aEvaluation p4a = null;
+        if (ceeEnabled && step15 != null) {
+            p4a = ceeBridge.phase4aConsumeNonBlocking(trainId, step15, obsTick);
+            lastPhase4a.put(trainId, p4a);
+            if (p4a.resultValid() && p4a.wireVoltageV() >= Phase0bConfig.minOperatingVoltageV()) {
+                lastValidSignedVoltageV.put(trainId, p4a.signedWireVoltageV());
+            }
+        }
+
+        // =====================================================================
+        // Step 4: Protection-prioritized arbitration & PhysicsCommand emission
+        // =====================================================================
+        Double benchTargetBps = benchLoadTargetsBps.get(trainId);
+        double regenTargetW = regenInjectTargetsW.getOrDefault(trainId, 0.0);
+        boolean benchActive = benchTargetBps != null && benchTargetBps > 0.0;
+
+        double finalAllowedTraction = decision.allowedTraction();
+        double finalBrakeAccel = decision.brakeAccel();
+        boolean ceePropulsionActive = false;
+        double ceeTractionAccel = 0.0;
+
+        if (ceeEnabled && step15 != null && p4a != null) {
+            boolean ceeControlEnforced = benchActive
+                    || phase0bTelemetryLogger.isRecording()
+                    || step15.forceDisconnectActive()
+                    || step15.delayFaultActive()
+                    || p4a.bridgingDetected();
+
+            if (finalAllowedTraction <= 0.0 || finalBrakeAccel > 0.0) {
+                // Phase 0A protection envelope wins unconditionally
+                ceePropulsionActive = false;
+                ceeTractionAccel = 0.0;
+            } else if (ceeControlEnforced) {
+                if (p4a.resultValid()) {
+                    if (benchActive && regenTargetW <= 0.0) {
+                        double aDrag = Phase0bConfig.universalDragCoeff() * speedBps;
+                        double aReq = Mth.clamp(
+                                aDrag + Phase0bConfig.cruiseSpeedKp() * (benchTargetBps - speedBps),
+                                0.0,
+                                Phase0bConfig.maxTractionAccelBps2()
+                        );
+                        double vEff = Math.max(speedBps, Phase0bConfig.basePowerSpeedBps());
+                        double mechPowerW = p4a.drawnPowerW() * Phase0bConfig.motorEfficiency();
+                        double powerLimitedAccel = mechPowerW / Math.max(1.0e-6, totalTrainMass * vEff * Phase0bConfig.mechanicalPowerScale());
+                        ceePropulsionActive = true;
+                        ceeTractionAccel = Mth.clamp(
+                                Math.min(aReq, powerLimitedAccel),
+                                0.0,
+                                Phase0bConfig.maxTractionAccelBps2()
+                        );
+                    }
+                } else {
+                    // Invalid / disconnected / TTL-expired / gen-mismatched / bridging -> ZERO traction guaranteed
+                    finalAllowedTraction = 0.0;
+                    ceePropulsionActive = false;
+                    ceeTractionAccel = 0.0;
+
+                    boolean plannedBbmBreak = step15.pantoState() == CeeCircuitBridge.PantoState.SWITCHING_BREAK
+                            && !step15.forceDisconnectActive()
+                            && !step15.delayFaultActive()
+                            && !p4a.bridgingDetected();
+                    boolean normalConnectHandshake = step15.pantoState() == CeeCircuitBridge.PantoState.CONNECTING
+                            && step15.connectingTicks() <= (Phase0bConfig.maxResultAgeTicks() + 2)
+                            && !step15.forceDisconnectActive()
+                            && !step15.delayFaultActive()
+                            && !p4a.bridgingDetected()
+                            && !p4a.ttlExpired()
+                            && !(p4a.resultGen() == step15.circuitGen() && p4a.underVoltage());
+
+                    if (!plannedBbmBreak && !normalConnectHandshake) {
+                        boolean faultOrLostSupply = step15.forceDisconnectActive()
+                                || step15.delayFaultActive()
+                                || p4a.ttlExpired()
+                                || p4a.bridgingDetected()
+                                || (step15.wasEnergizedRecently() && !step15.pantoConnected())
+                                || benchActive;
+                        if (faultOrLostSupply) {
+                            finalBrakeAccel = Math.max(finalBrakeAccel, Phase0aConfig.bMin());
+                        }
+                    }
+                }
+            }
+        }
+
+        String activeBenchTag = resolveBenchTag(benchActive, benchTargetBps, regenTargetW, speedBps);
+
+        TrainPhysicsBridge.Phase0bTickContext phase0bCtx = null;
+        if (ceeEnabled && step15 != null && p4a != null) {
+            phase0bCtx = new TrainPhysicsBridge.Phase0bTickContext(
+                    step15.circuitGen(),
+                    p4a.resultGen(),
+                    p4a.resultAgeTicks(),
+                    p4a.resultValid(),
+                    step15.feederId(),
+                    step15.pantoConnected(),
+                    p4a.bridgingDetected(),
+                    p4a.mainThreadWaitNs(),
+                    p4a.solverLatencyTicks(),
+                    p4a.wireVoltageV(),
+                    p4a.drawnCurrentA(),
+                    p4a.drawnPowerW(),
+                    p4a.regenInjectedW(),
+                    p4a.regenAcceptedW(),
+                    preload.baselineLoadedChunks(),
+                    preload.hsrAddedChunks(),
+                    preload.tier1EffectiveChunks(),
+                    preload.tier2EffectiveChunks(),
+                    p4a.ceeSolveMs(),
+                    this.lastServerTickMs,
+                    step15.pantoState(),
+                    activeBenchTag
+            );
+        }
+
         long cmdGen = physicsBridge.getControllerGeneration(trainId);
         TrainPhysicsBridge.PhysicsCommand command = new TrainPhysicsBridge.PhysicsCommand(
                 physicsBridge.nextCommandId(),
                 targetTick,
                 cmdGen,
-                decision.allowedTraction(),
-                decision.brakeAccel()
+                finalAllowedTraction,
+                finalBrakeAccel,
+                ceePropulsionActive,
+                ceeTractionAccel
         );
         TrainPhysicsBridge.ObservationContext obs = new TrainPhysicsBridge.ObservationContext(
                 obsTick,
@@ -189,20 +380,134 @@ public final class Phase0aOrchestrator {
                 cursor.obsBodyPosCopy(),
                 cursor.travelDirCopy(),
                 cursor.hasObsBodyPos(),
-                cursor.lastTravelSign()
+                cursor.lastTravelSign(),
+                phase0bCtx
         );
         physicsBridge.submitCommand(trainId, command, obs);
+
+        // =====================================================================
+        // Step 5 (Phase 4B): Non-blocking CEE circuit intent enqueue
+        //                    (separates topology switching vs resistance update)
+        // =====================================================================
+        if (ceeEnabled && step15 != null && p4a != null) {
+            double targetLoadR = Phase0bConfig.idleAuxResistanceOhm();
+            double effectiveRegenW = 0.0;
+            boolean forceTopoRecreate = false;
+
+            if (benchUpdateMode == BenchUpdateMode.RESIST && step15.pantoConnected()) {
+                // 0B-T4 same-edge resistance continuous update benchmark (fixed cut, varying R every tick)
+                targetLoadR = 200.0 + 100.0 * Math.sin(obsTick * 0.2);
+                forceTopoRecreate = false;
+            } else if (benchUpdateMode == BenchUpdateMode.TOPO && step15.pantoConnected()) {
+                // 0B-T4 topology change benchmark (remove + recreate span cut every tick)
+                targetLoadR = 250.0;
+                forceTopoRecreate = true;
+            } else if (regenTargetW > 0.0
+                    && step15.pantoConnected()
+                    && !step15.forceDisconnectActive()
+                    && !step15.delayFaultActive()
+                    && !p4a.bridgingDetected()
+                    && !p4a.ttlExpired()) {
+                effectiveRegenW = regenTargetW;
+            } else if (benchActive
+                    && decision.allowedTraction() > 0.0
+                    && decision.brakeAccel() <= 0.0
+                    && step15.pantoConnected()
+                    && !step15.forceDisconnectActive()
+                    && !step15.delayFaultActive()) {
+                double aDrag = Phase0bConfig.universalDragCoeff() * speedBps;
+                double aReq = Mth.clamp(
+                        aDrag + Phase0bConfig.cruiseSpeedKp() * (benchTargetBps - speedBps),
+                        0.0,
+                        Phase0bConfig.maxTractionAccelBps2()
+                );
+                double vEff = Math.max(speedBps, Phase0bConfig.basePowerSpeedBps());
+                double pMechReq = totalTrainMass * aReq * vEff * Phase0bConfig.mechanicalPowerScale();
+                double pElecReq = Math.min(
+                        Phase0bConfig.maxTractionPowerW(),
+                        pMechReq / Math.max(0.1, Phase0bConfig.motorEfficiency())
+                );
+                double vRef = p4a.wireVoltageV() >= Phase0bConfig.minOperatingVoltageV()
+                        ? p4a.wireVoltageV()
+                        : Math.max(Phase0bConfig.minOperatingVoltageV(), Math.abs(lastValidSignedVoltageV.getOrDefault(trainId, Phase0bConfig.nominalBusVoltageV())));
+                if (pElecReq > 1.0) {
+                    targetLoadR = Mth.clamp(
+                            (vRef * vRef) / pElecReq,
+                            Phase0bConfig.minLoadResistanceOhm(),
+                            Phase0bConfig.idleAuxResistanceOhm()
+                    );
+                }
+            }
+
+            double refSignedV = p4a.wireVoltageV() >= Phase0bConfig.minOperatingVoltageV()
+                    ? p4a.signedWireVoltageV()
+                    : lastValidSignedVoltageV.getOrDefault(trainId, Phase0bConfig.nominalBusVoltageV());
+
+            ceeBridge.phase4bEnqueueIntent(
+                    level,
+                    trainId,
+                    step15,
+                    targetLoadR,
+                    effectiveRegenW,
+                    refSignedV,
+                    forceTopoRecreate,
+                    obsTick
+            );
+        }
+    }
+
+    private String resolveBenchTag(
+            boolean benchActive,
+            @Nullable Double benchTargetBps,
+            double regenTargetW,
+            double speedBps
+    ) {
+        if (manualBenchTag != null && !manualBenchTag.isEmpty()) {
+            return manualBenchTag;
+        }
+        if (benchUpdateMode == BenchUpdateMode.RESIST) {
+            return "update_resist";
+        }
+        if (benchUpdateMode == BenchUpdateMode.TOPO) {
+            return "update_topo";
+        }
+        if (regenTargetW > 0.0) {
+            return "regen";
+        }
+        if (benchActive && benchTargetBps != null) {
+            return speedBps >= (benchTargetBps - 1.5) ? "cruise" : "accel";
+        }
+        return "none";
+    }
+
+    private static double readLastCompletedTickMs(MinecraftServer server) {
+        long[] times = server.getTickTimesNanos();
+        if (times == null || times.length == 0) {
+            return 0.0;
+        }
+        int idx = Math.floorMod(server.getTickCount() - 1, times.length);
+        return times[idx] / 1_000_000.0;
     }
 
     private void onServerStopping(ServerStoppingEvent event) {
-        CreateBulletTrain.LOGGER.info("[Phase0A] Server stopping — closing telemetry and releasing HSR chunk tickets");
+        CreateBulletTrain.LOGGER.info("[Phase0A/0B] Server stopping — closing telemetry, cleaning CEE cuts, and releasing HSR chunk tickets");
         telemetryLogger.stop();
+        phase0bTelemetryLogger.stop();
+        ceeBridge.clearAll();
         preloader.clearAll(event.getServer());
         envelopeController.clearAll();
         physicsBridge.clearAll();
         cursors.clear();
         lastPreloadSnapshots.clear();
         lastDecisions.clear();
+        lastStep15.clear();
+        lastPhase4a.clear();
+        benchLoadTargetsBps.clear();
+        regenInjectTargetsW.clear();
+        lastValidSignedVoltageV.clear();
+        lastTotalMass.clear();
+        benchUpdateMode = BenchUpdateMode.OFF;
+        manualBenchTag = null;
     }
 
     private static double observeSignedSpeedBps(SableTrain train, @Nullable ServerSubLevel subLevel) {
@@ -429,5 +734,176 @@ public final class Phase0aOrchestrator {
 
     private static String shortId(UUID id) {
         return id.toString().substring(0, 8);
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 0B Command Facade (used by /btdebug phase0b ...)
+    // -------------------------------------------------------------------------
+
+    public Path startPhase0bRecording(MinecraftServer server, String testId, int runNo) throws IOException {
+        List<UUID> ids = activeTrainIds();
+        for (UUID id : ids) {
+            TrackCursor cursor = cursors.get(id);
+            if (cursor != null) {
+                double shift = cursor.resetOriginToZero();
+                preloader.shiftCoordinateOrigin(id, shift);
+                physicsBridge.shiftObservationOrigin(id, shift);
+            }
+        }
+        physicsBridge.setTelemetryTargetTrain(ids.size() == 1 ? ids.get(0) : null);
+        return phase0bTelemetryLogger.start(server, testId, runNo);
+    }
+
+    @Nullable
+    public Path stopPhase0bRecording() {
+        if (!telemetryLogger.isRecording()) {
+            physicsBridge.setTelemetryTargetTrain(null);
+        }
+        return phase0bTelemetryLogger.stop();
+    }
+
+    public int injectSolverDelayAll(int ticks) {
+        List<UUID> ids = activeTrainIds();
+        for (UUID id : ids) {
+            ceeBridge.injectSolverDelay(id, ticks);
+        }
+        return ids.size();
+    }
+
+    public int injectForceDisconnectAll(int ticks) {
+        List<UUID> ids = activeTrainIds();
+        for (UUID id : ids) {
+            ceeBridge.injectForceDisconnect(id, ticks);
+        }
+        return ids.size();
+    }
+
+    public int setRegenInjectAll(double watts, @Nullable String optionalTag) {
+        List<UUID> ids = activeTrainIds();
+        for (UUID id : ids) {
+            if (watts <= 0.0) {
+                regenInjectTargetsW.remove(id);
+            } else {
+                regenInjectTargetsW.put(id, watts);
+            }
+        }
+        if (optionalTag != null) {
+            this.manualBenchTag = optionalTag;
+        } else if (watts <= 0.0 && this.manualBenchTag != null && this.manualBenchTag.startsWith("regen_")) {
+            this.manualBenchTag = null;
+        }
+        return ids.size();
+    }
+
+    public int setBenchLoadAll(@Nullable Double targetBps) {
+        List<UUID> ids = activeTrainIds();
+        for (UUID id : ids) {
+            if (targetBps == null || targetBps <= 0.0) {
+                benchLoadTargetsBps.remove(id);
+            } else {
+                benchLoadTargetsBps.put(id, targetBps);
+            }
+        }
+        return ids.size();
+    }
+
+    public void setBenchUpdateMode(BenchUpdateMode mode) {
+        this.benchUpdateMode = mode == null ? BenchUpdateMode.OFF : mode;
+    }
+
+    public BenchUpdateMode getBenchUpdateMode() {
+        return benchUpdateMode;
+    }
+
+    public void setManualBenchTag(@Nullable String tag) {
+        if (tag == null || tag.isEmpty() || "auto".equalsIgnoreCase(tag) || "none".equalsIgnoreCase(tag)) {
+            this.manualBenchTag = null;
+        } else {
+            this.manualBenchTag = tag;
+        }
+    }
+
+    public void setTapStrategyMode(CatenaryTapStrategy.Mode mode) {
+        ceeBridge.setTapStrategyMode(mode);
+    }
+
+    public String formatPhase0bStatus() {
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(
+                Locale.ROOT,
+                "enabled=%s recording=%s(%s) tap=%s bench_update=%s tag=%s ttl=%dt tick_ms=%.2f",
+                Phase0bConfig.enabled(),
+                phase0bTelemetryLogger.isRecording(),
+                phase0bTelemetryLogger.isRecording()
+                        ? phase0bTelemetryLogger.activeTestId() + "_run" + phase0bTelemetryLogger.activeRunNo()
+                                + " rows=" + phase0bTelemetryLogger.rowsWritten()
+                        : "idle",
+                ceeBridge.getTapStrategyMode().wireName(),
+                benchUpdateMode.wireName(),
+                manualBenchTag != null ? manualBenchTag : "auto",
+                Phase0bConfig.maxResultAgeTicks(),
+                this.lastServerTickMs
+        ));
+
+        List<UUID> ids = activeTrainIds();
+        sb.append(" trains=").append(ids.size());
+        for (UUID id : ids) {
+            CeeCircuitBridge.Step15Observation s15 = lastStep15.get(id);
+            CeeCircuitBridge.Phase4aEvaluation p4a = lastPhase4a.get(id);
+            SplineChunkPreloader.PreloadSnapshot pl = lastPreloadSnapshots.get(id);
+            Double benchTarget = benchLoadTargetsBps.get(id);
+            double regenW = regenInjectTargetsW.getOrDefault(id, 0.0);
+
+            sb.append("\n  [").append(shortId(id))
+                    .append(String.format(Locale.ROOT, "] mass=%.1f", lastTotalMass.getOrDefault(id, 0.0)));
+            if (s15 != null) {
+                sb.append(String.format(
+                        Locale.ROOT,
+                        " circuit_gen=%d state=%s connected=%s feeder=%s bridging=%s",
+                        s15.circuitGen(),
+                        s15.pantoState().name(),
+                        s15.pantoConnected(),
+                        s15.feederId(),
+                        s15.bridgingDetected()
+                ));
+            }
+            if (p4a != null) {
+                sb.append(String.format(
+                        Locale.ROOT,
+                        " res_gen=%d age=%dt valid=%s lat=%dt V=%.1fV I=%.2fA P=%.0fW regen=%.0f/%.0fW solve=%.3fms wait=%dns",
+                        p4a.resultGen(),
+                        p4a.resultAgeTicks(),
+                        p4a.resultValid(),
+                        p4a.solverLatencyTicks(),
+                        p4a.wireVoltageV(),
+                        p4a.drawnCurrentA(),
+                        p4a.drawnPowerW(),
+                        p4a.regenAcceptedW(),
+                        p4a.regenInjectedW(),
+                        p4a.ceeSolveMs(),
+                        p4a.mainThreadWaitNs()
+                ));
+            }
+            if (pl != null) {
+                sb.append(String.format(
+                        Locale.ROOT,
+                        " chunks(eff=%d base=%d hsr+=%d t1=%d t2=%d)",
+                        pl.effectiveLoadedChunks(),
+                        pl.baselineLoadedChunks(),
+                        pl.hsrAddedChunks(),
+                        pl.tier1EffectiveChunks(),
+                        pl.tier2EffectiveChunks()
+                ));
+            }
+            if (benchTarget != null || regenW > 0.0) {
+                sb.append(String.format(
+                        Locale.ROOT,
+                        " bench_load=%s regen_cmd=%.0fW",
+                        benchTarget != null ? String.format(Locale.ROOT, "%.1fb/s", benchTarget) : "off",
+                        regenW
+                ));
+            }
+        }
+        return sb.toString();
     }
 }

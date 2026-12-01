@@ -1,9 +1,12 @@
 package com.example.bullettrain.bridge.loconautics;
 
 import com.example.bullettrain.CreateBulletTrain;
+import com.example.bullettrain.bridge.cee.CeeCircuitBridge;
 import com.example.bullettrain.config.Phase0aConfig;
+import com.example.bullettrain.config.Phase0bConfig;
 import com.example.bullettrain.control.ProtectionEnvelopeController;
 import com.example.bullettrain.debug.Phase0aTelemetryLogger;
+import com.example.bullettrain.debug.Phase0bTelemetryLogger;
 import com.lycoris.loconautics.trainphysics.SableTrain;
 import com.lycoris.loconautics.trainphysics.drive.SableTrainDriver;
 import com.lycoris.loconautics.trainphysics.state.CartEvent;
@@ -69,8 +72,19 @@ public final class TrainPhysicsBridge implements CartStateStore {
             long targetTick,
             long carriageGeneration,
             double allowedTraction,
-            double brakeAccel
+            double brakeAccel,
+            boolean ceePropulsionActive,
+            double ceeTractionAccelBps2
     ) {
+        public PhysicsCommand(
+                long cmdId,
+                long targetTick,
+                long carriageGeneration,
+                double allowedTraction,
+                double brakeAccel
+        ) {
+            this(cmdId, targetTick, carriageGeneration, allowedTraction, brakeAccel, false, 0.0);
+        }
     }
 
     public enum CommandStatus {
@@ -104,6 +118,36 @@ public final class TrainPhysicsBridge implements CartStateStore {
     }
 
     /**
+     * Phase 0B electrical &amp; benchmark context attached to {@link ObservationContext} so the physics boundary
+     * emits ground-truth per-tick Phase 0B CSV rows aligned 1:1 with the applied {@link PhysicsCommand}.
+     */
+    public record Phase0bTickContext(
+            long circuitGen,
+            long resultGen,
+            int resultAgeTicks,
+            boolean resultValid,
+            String feederId,
+            boolean pantoConnected,
+            boolean bridgingDetected,
+            long mainThreadWaitNs,
+            int solverLatencyTicks,
+            double wireVoltageV,
+            double drawnCurrentA,
+            double drawnPowerW,
+            double regenInjectedW,
+            double regenAcceptedW,
+            int baselineLoadedChunks,
+            int hsrAddedChunks,
+            int tier1EffectiveChunks,
+            int tier2EffectiveChunks,
+            double ceeSolveMs,
+            double tickMs,
+            CeeCircuitBridge.PantoState pantoState,
+            String benchTag
+    ) {
+    }
+
+    /**
      * Snapshot of main-thread observation accompanying a submitted {@link PhysicsCommand} for telemetry alignment.
      */
     public record ObservationContext(
@@ -115,8 +159,22 @@ public final class TrainPhysicsBridge implements CartStateStore {
             Vector3d obsBodyPos,
             Vector3d travelDir,
             boolean hasObsBodyPos,
-            int travelSign
+            int travelSign,
+            @Nullable Phase0bTickContext phase0b
     ) {
+        public ObservationContext(
+                long obsTick,
+                double obsTipS,
+                double permitEndS,
+                double envV,
+                int effectiveLoadedChunks,
+                Vector3d obsBodyPos,
+                Vector3d travelDir,
+                boolean hasObsBodyPos,
+                int travelSign
+        ) {
+            this(obsTick, obsTipS, permitEndS, envV, effectiveLoadedChunks, obsBodyPos, travelDir, hasObsBodyPos, travelSign, null);
+        }
     }
 
     private record StructuralFingerprint(
@@ -168,6 +226,8 @@ public final class TrainPhysicsBridge implements CartStateStore {
         int lastAppliedSubstepIdx = -1;
         CommandStatus lastStatus = CommandStatus.MISS;
         double lastMeasuredSpeedBps;
+        double lastTickEndSpeedBps;
+        long lastTickEndTick = Long.MIN_VALUE;
         double rawDriverTargetSpeedBps;
         boolean rawDriverPowered;
 
@@ -178,6 +238,8 @@ public final class TrainPhysicsBridge implements CartStateStore {
 
     private final ProtectionEnvelopeController envelopeController;
     private final Phase0aTelemetryLogger telemetryLogger;
+    @Nullable
+    private final Phase0bTelemetryLogger phase0bTelemetryLogger;
     private final Map<UUID, TrainSlot> slots = new ConcurrentHashMap<>();
     private final AtomicLong cmdIdGenerator = new AtomicLong(1L);
 
@@ -190,8 +252,17 @@ public final class TrainPhysicsBridge implements CartStateStore {
             ProtectionEnvelopeController envelopeController,
             Phase0aTelemetryLogger telemetryLogger
     ) {
+        this(envelopeController, telemetryLogger, null);
+    }
+
+    public TrainPhysicsBridge(
+            ProtectionEnvelopeController envelopeController,
+            Phase0aTelemetryLogger telemetryLogger,
+            @Nullable Phase0bTelemetryLogger phase0bTelemetryLogger
+    ) {
         this.envelopeController = Objects.requireNonNull(envelopeController, "envelopeController");
         this.telemetryLogger = Objects.requireNonNull(telemetryLogger, "telemetryLogger");
+        this.phase0bTelemetryLogger = phase0bTelemetryLogger;
     }
 
     /**
@@ -430,7 +501,8 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 prev.obsBodyPos(),
                 prev.travelDir(),
                 prev.hasObsBodyPos(),
-                prev.travelSign()
+                prev.travelSign(),
+                prev.phase0b()
         );
     }
 
@@ -589,12 +661,19 @@ public final class TrainPhysicsBridge implements CartStateStore {
 
             // Strict mode isolation (0A-T1):
             //   UNCONTROLLED / VANILLA_BRAKE -> NO HIGH bypass, NO LOW impulse.
-            //   HSR_PROTECTION -> HIGH bypass ONLY when HSR suppresses traction / applies brake / fail-safe.
+            //   HSR_PROTECTION -> HIGH bypass when HSR suppresses traction / applies brake / fail-safe,
+            //                     OR when Phase 0B CEE electric propulsion owns traction (suppresses Loconautics double-drive).
             if (mode == ControlMode.HSR_PROTECTION && hsrIntervening) {
                 train.setPowered(false);
                 train.setServoBrake(false);
                 train.setTargetSpeed(0.0);
                 train.setBraked(true);
+                train.setBrakeScale(0.0);
+            } else if (mode == ControlMode.HSR_PROTECTION && !failSafe && cmd != null && cmd.ceePropulsionActive()) {
+                train.setPowered(false);
+                train.setServoBrake(false);
+                train.setTargetSpeed(0.0);
+                train.setBraked(false);
                 train.setBrakeScale(0.0);
             }
 
@@ -695,6 +774,14 @@ public final class TrainPhysicsBridge implements CartStateStore {
                         appliedBrake = targetBrake;
                         applyBrakingOrHoldingImpulse(container, train, subLevel, handle, axis, relVel, vAlongAxis, speedBps, targetBrake, dt, isStopped);
                     }
+                } else if (plan.command() != null && plan.command().ceePropulsionActive()) {
+                    // Phase 0B CEE electric propulsion: apply uniform dv_world across carriage + all GhostWheelBodies
+                    double cmdAccel = Math.max(0.0, plan.command().ceeTractionAccelBps2());
+                    int travelSign = plan.obs() != null ? plan.obs().travelSign() : 1;
+                    appliedTraction = applyTractionImpulse(
+                            container, train, subLevel, handle, axis, vAlongAxis, cmdAccel, dt, travelSign
+                    );
+                    appliedBrake = 0.0;
                 } else if (plan.command() != null) {
                     // Normal HSR_PROTECTION cruise (Loconautics driving; zero extra HSR impulse)
                     appliedTraction = plan.wasLoconauticsPowered() ? plan.command().allowedTraction() : 0.0;
@@ -703,14 +790,71 @@ public final class TrainPhysicsBridge implements CartStateStore {
             }
             // In UNCONTROLLED and VANILLA_BRAKE: zero impulse applied, appliedTraction = 0.0, appliedBrake = 0.0
 
-            // Record telemetry if recording is active (and matches target train if pinned)
-            if (telemetryLogger.isRecording()) {
-                UUID target = this.telemetryTargetTrainId;
-                if (target == null || target.equals(train.id())) {
-                    recordTelemetryRow(subLevel, plan, speedBps, appliedTraction, appliedBrake);
+            // Compute realized deceleration across full 1-tick (0.05 s) step on final substep (separating universal drag from applied_brake)
+            double effectiveDecelBps2 = 0.0;
+            boolean isFinalSubstep = substepIdx >= substepCount - 1;
+            if (isFinalSubstep) {
+                if (slot.lastTickEndTick == applyTick - 1L) {
+                    effectiveDecelBps2 = (slot.lastTickEndSpeedBps - speedBps) / 0.05;
+                }
+                slot.lastTickEndSpeedBps = speedBps;
+                slot.lastTickEndTick = applyTick;
+            }
+
+            // Record Phase 0A substep telemetry if active
+            UUID target = this.telemetryTargetTrainId;
+            boolean matchesTarget = target == null || target.equals(train.id());
+            if (matchesTarget && telemetryLogger.isRecording()) {
+                recordTelemetryRow(subLevel, plan, speedBps, appliedTraction, appliedBrake);
+            }
+            // Record Phase 0B per-tick telemetry on final substep aligned 1:1 with the applied PhysicsCommand
+            if (matchesTarget && isFinalSubstep && phase0bTelemetryLogger != null && phase0bTelemetryLogger.isRecording()) {
+                recordPhase0bTelemetryRow(subLevel, plan, speedBps, appliedTraction, appliedBrake, effectiveDecelBps2);
+            }
+        }
+    }
+
+    private double applyTractionImpulse(
+            ServerSubLevelContainer container,
+            SableTrain train,
+            ServerSubLevel subLevel,
+            RigidBodyHandle handle,
+            @Nullable Vector3d axis,
+            double vAlongAxis,
+            double accelBps2,
+            double dt,
+            int travelSign
+    ) {
+        if (axis == null || accelBps2 <= 1.0e-9 || dt <= 1.0e-9) {
+            return 0.0;
+        }
+        double dirSign = travelSign >= 0 ? 1.0 : -1.0;
+        double maxSpeedCap = Phase0bConfig.maxSpeedCapBps();
+        double desiredDv = accelBps2 * dt * dirSign;
+        double nextAlong = vAlongAxis + desiredDv;
+        if (Math.abs(nextAlong) > maxSpeedCap) {
+            double clampedNext = Math.copySign(maxSpeedCap, nextAlong);
+            desiredDv = clampedNext - vAlongAxis;
+            if (desiredDv * dirSign <= 0.0) {
+                return 0.0;
+            }
+        }
+        Vector3d dvWorld = new Vector3d(axis).mul(desiredDv);
+        if (dvWorld.lengthSquared() <= 1.0e-18) {
+            return 0.0;
+        }
+        applyDeltaVelocityAsImpulse(subLevel, handle, dvWorld);
+        for (UUID wheelId : GhostWheelBodies.wheelBodiesOf(subLevel.getUniqueId())) {
+            SubLevel wheelRaw = container.getSubLevel(wheelId);
+            if (wheelRaw instanceof ServerSubLevel wheelSub && !wheelSub.isRemoved()) {
+                RigidBodyHandle wheelHandle = RigidBodyHandle.of(wheelSub);
+                if (wheelHandle != null) {
+                    applyDeltaVelocityAsImpulse(wheelSub, wheelHandle, dvWorld);
                 }
             }
         }
+        train.setSpeed((vAlongAxis + desiredDv) / 20.0);
+        return Math.abs(desiredDv) / dt;
     }
 
     private void applyBrakingOrHoldingImpulse(
@@ -841,6 +985,113 @@ public final class TrainPhysicsBridge implements CartStateStore {
         );
     }
 
+    private void recordPhase0bTelemetryRow(
+            ServerSubLevel subLevel,
+            SubstepPlan plan,
+            double speedBps,
+            double appliedTraction,
+            double appliedBrake,
+            double effectiveDecelBps2
+    ) {
+        if (phase0bTelemetryLogger == null) {
+            return;
+        }
+        PhysicsCommand cmd = plan.command();
+        ObservationContext obs = plan.obs();
+        Phase0bTickContext p0b = obs != null ? obs.phase0b() : null;
+
+        long obsTick = obs != null ? obs.obsTick() : (plan.applyTick() - 1L);
+        long cmdGen = cmd != null ? cmd.carriageGeneration() : -1L;
+
+        double tipS = 0.0;
+        double permitEndS = 0.0;
+        int effectiveLoadedChunks = 0;
+        if (obs != null) {
+            tipS = obs.obsTipS();
+            if (obs.hasObsBodyPos()) {
+                Vector3d currPos = subLevel.logicalPose().position();
+                double deltaProj = (currPos.x - obs.obsBodyPos().x) * obs.travelDir().x
+                        + (currPos.y - obs.obsBodyPos().y) * obs.travelDir().y
+                        + (currPos.z - obs.obsBodyPos().z) * obs.travelDir().z;
+                if (Double.isFinite(deltaProj)) {
+                    tipS = obs.obsTipS() + deltaProj;
+                }
+            }
+            permitEndS = obs.permitEndS();
+            effectiveLoadedChunks = obs.effectiveLoadedChunks();
+        }
+
+        if (p0b != null) {
+            phase0bTelemetryLogger.recordTick(
+                    obsTick,
+                    cmdGen,
+                    p0b.circuitGen(),
+                    p0b.resultGen(),
+                    p0b.resultAgeTicks(),
+                    p0b.resultValid(),
+                    p0b.feederId(),
+                    p0b.pantoConnected(),
+                    p0b.bridgingDetected(),
+                    p0b.mainThreadWaitNs(),
+                    p0b.solverLatencyTicks(),
+                    p0b.wireVoltageV(),
+                    p0b.drawnCurrentA(),
+                    p0b.regenInjectedW(),
+                    p0b.regenAcceptedW(),
+                    speedBps,
+                    tipS,
+                    permitEndS,
+                    appliedTraction,
+                    appliedBrake,
+                    effectiveDecelBps2,
+                    effectiveLoadedChunks,
+                    p0b.baselineLoadedChunks(),
+                    p0b.hsrAddedChunks(),
+                    p0b.tier1EffectiveChunks(),
+                    p0b.tier2EffectiveChunks(),
+                    p0b.ceeSolveMs(),
+                    p0b.tickMs(),
+                    p0b.drawnPowerW(),
+                    p0b.pantoState(),
+                    p0b.benchTag()
+            );
+        } else {
+            phase0bTelemetryLogger.recordTick(
+                    obsTick,
+                    cmdGen,
+                    0L,
+                    -1L,
+                    -1,
+                    false,
+                    "NONE",
+                    false,
+                    false,
+                    0L,
+                    -1,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    speedBps,
+                    tipS,
+                    permitEndS,
+                    appliedTraction,
+                    appliedBrake,
+                    effectiveDecelBps2,
+                    effectiveLoadedChunks,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    CeeCircuitBridge.PantoState.DISCONNECTED,
+                    "none"
+            );
+        }
+    }
+
     private static void applyInitialSpeedSafely(
             ServerSubLevelContainer container,
             SableTrain train,
@@ -948,6 +1199,29 @@ public final class TrainPhysicsBridge implements CartStateStore {
             return new Vector3d(relVel).normalize();
         }
         return null;
+    }
+
+    /**
+     * Returns the combined inertial mass of the carriage {@link ServerSubLevel} plus all attached
+     * Loconautics {@link GhostWheelBodies} (used for Phase 0B electrical-to-mechanical power calculation).
+     */
+    public static double resolveTotalTrainMass(
+            @Nullable ServerSubLevelContainer container,
+            @Nullable ServerSubLevel subLevel
+    ) {
+        if (subLevel == null) {
+            return 1.0;
+        }
+        double total = resolveMass(subLevel);
+        if (container != null) {
+            for (UUID wheelId : GhostWheelBodies.wheelBodiesOf(subLevel.getUniqueId())) {
+                SubLevel wheelRaw = container.getSubLevel(wheelId);
+                if (wheelRaw instanceof ServerSubLevel wheelSub && !wheelSub.isRemoved()) {
+                    total += resolveMass(wheelSub);
+                }
+            }
+        }
+        return Math.max(1.0, total);
     }
 
     private static double resolveMass(ServerSubLevel subLevel) {
