@@ -688,6 +688,28 @@ public final class Phase0aOrchestrator {
 
         List<UUID> ids = activeTrainIds();
         sb.append(" trains=").append(ids.size());
+        if (ids.isEmpty()) {
+            int ghosts = 0;
+            StringBuilder ghostInfo = new StringBuilder();
+            for (SableTrain t : SableTrainRegistry.all()) {
+                if (t.isGhost()) {
+                    ghosts++;
+                    String posStr = "?";
+                    if (t.car() != null && t.car().carriage() != null && t.car().carriage().graph() != null
+                            && t.car().carriage().leading() != null && t.car().carriage().leading().edge != null) {
+                        var p = t.car().carriage().leading().getPosition(t.car().carriage().graph());
+                        posStr = String.format(Locale.ROOT, "(%.1f,%.1f,%.1f)", p.x, p.y, p.z);
+                    }
+                    if (!ghostInfo.isEmpty()) {
+                        ghostInfo.append(",");
+                    }
+                    ghostInfo.append(shortId(t.id())).append("@").append(posStr);
+                }
+            }
+            if (ghosts > 0) {
+                sb.append(" ghost_trains=").append(ghosts).append("[").append(ghostInfo).append("]");
+            }
+        }
         for (UUID id : ids) {
             TrackCursor c = cursors.get(id);
             SplineChunkPreloader.PreloadSnapshot p = lastPreloadSnapshots.get(id);
@@ -876,6 +898,28 @@ public final class Phase0aOrchestrator {
 
         List<UUID> ids = activeTrainIds();
         sb.append(" trains=").append(ids.size());
+        if (ids.isEmpty()) {
+            int ghosts = 0;
+            StringBuilder ghostInfo = new StringBuilder();
+            for (SableTrain t : SableTrainRegistry.all()) {
+                if (t.isGhost()) {
+                    ghosts++;
+                    String posStr = "?";
+                    if (t.car() != null && t.car().carriage() != null && t.car().carriage().graph() != null
+                            && t.car().carriage().leading() != null && t.car().carriage().leading().edge != null) {
+                        var p = t.car().carriage().leading().getPosition(t.car().carriage().graph());
+                        posStr = String.format(Locale.ROOT, "(%.1f,%.1f,%.1f)", p.x, p.y, p.z);
+                    }
+                    if (!ghostInfo.isEmpty()) {
+                        ghostInfo.append(",");
+                    }
+                    ghostInfo.append(shortId(t.id())).append("@").append(posStr);
+                }
+            }
+            if (ghosts > 0) {
+                sb.append(" ghost_trains=").append(ghosts).append("[").append(ghostInfo).append("]");
+            }
+        }
         for (UUID id : ids) {
             CeeCircuitBridge.Step15Observation s15 = lastStep15.get(id);
             CeeCircuitBridge.Phase4aEvaluation p4a = lastPhase4a.get(id);

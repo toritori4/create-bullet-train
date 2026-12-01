@@ -8,8 +8,10 @@ import com.george_vi.electroenergetics.foundation.nodes.InWorldNode;
 import com.george_vi.electroenergetics.simulation.infrastructure.InfrastructureSavedData;
 import com.lycoris.loconautics.trainphysics.SableTrain;
 import com.lycoris.loconautics.trainphysics.state.SableTrainRegistry;
+import com.simibubi.create.Create;
 import com.simibubi.create.content.trains.entity.TravellingPoint;
 import com.simibubi.create.content.trains.graph.TrackGraph;
+import com.simibubi.create.content.trains.graph.TrackNodeLocation;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -72,7 +74,8 @@ public final class Phase0bCatenaryBuilder {
 
     /**
      * Resolves the existing straight +X test track origin {@code (startX, trackY, trackZ)} by inspecting
-     * any active Loconautics train first, then falling back to scanning {@code create:track} near {@code (0, -60, 0)}.
+     * any Loconautics train (including ghost trains on a headless server), then Create's {@link TrackGraph}
+     * registry, then falling back to scanning {@code create:track} near {@code (0, -60, 0)}.
      */
     public static BlockPos detectTrackOrigin(ServerLevel level) {
         int trackY = -60;
@@ -80,9 +83,9 @@ public final class Phase0bCatenaryBuilder {
         int startX = 0;
         boolean found = false;
 
-        // 1. Prefer active train's rail position so Y/Z match the live test vehicle exactly
+        // 1. Inspect any Loconautics train in this level (including GHOST residency before player join)
         for (SableTrain train : SableTrainRegistry.all()) {
-            if (train.level() != level || train.isGhost() || train.car() == null || train.car().carriage() == null) {
+            if (train.level() != level || train.car() == null || train.car().carriage() == null) {
                 continue;
             }
             var carriage = train.car().carriage();
@@ -92,12 +95,44 @@ public final class Phase0bCatenaryBuilder {
                 Vec3 p = tp.getPosition(graph);
                 trackY = Mth.floor(p.y);
                 trackZ = Mth.floor(p.z);
+                startX = findWesternmostTrackX(graph, level, trackY, trackZ, Mth.floor(p.x));
                 found = true;
                 break;
             }
         }
 
-        // 2. Fallback: probe around (0, -60, 0) for create:track
+        // 2. Fallback: inspect Create's global TrackGraph registry in this dimension
+        if (!found && Create.RAILWAYS != null && Create.RAILWAYS.trackNetworks != null) {
+            TrackGraph largest = null;
+            int maxNodes = 0;
+            for (TrackGraph g : Create.RAILWAYS.trackNetworks.values()) {
+                if (g != null && g.getNodes().size() > maxNodes) {
+                    largest = g;
+                    maxNodes = g.getNodes().size();
+                }
+            }
+            if (largest != null) {
+                double minX = Double.POSITIVE_INFINITY;
+                Vec3 bestPos = null;
+                for (TrackNodeLocation loc : largest.getNodes()) {
+                    if (level.dimension().equals(loc.dimension)) {
+                        Vec3 v = loc.getLocation();
+                        if (v.x < minX) {
+                            minX = v.x;
+                            bestPos = v;
+                        }
+                    }
+                }
+                if (bestPos != null) {
+                    startX = Mth.floor(bestPos.x);
+                    trackY = Mth.floor(bestPos.y);
+                    trackZ = Mth.floor(bestPos.z);
+                    found = true;
+                }
+            }
+        }
+
+        // 3. Fallback: probe around (0, -60, 0) for create:track
         if (!found) {
             Block trackBlock = BuiltInRegistries.BLOCK.get(CREATE_TRACK_ID);
             level.getChunk(0, 0, ChunkStatus.FULL, true);
@@ -117,6 +152,28 @@ public final class Phase0bCatenaryBuilder {
         }
 
         return new BlockPos(startX, trackY, trackZ);
+    }
+
+    private static int findWesternmostTrackX(
+            TrackGraph graph,
+            ServerLevel level,
+            int trackY,
+            int trackZ,
+            int fallbackX
+    ) {
+        double minX = Double.POSITIVE_INFINITY;
+        for (TrackNodeLocation loc : graph.getNodes()) {
+            if (!level.dimension().equals(loc.dimension)) {
+                continue;
+            }
+            Vec3 v = loc.getLocation();
+            if (Math.abs(v.y - trackY) <= 2.0 && Math.abs(v.z - (trackZ + 0.5)) <= 2.0) {
+                if (v.x < minX) {
+                    minX = v.x;
+                }
+            }
+        }
+        return Double.isFinite(minX) ? Mth.floor(minX) : fallbackX;
     }
 
     /**
@@ -147,17 +204,16 @@ public final class Phase0bCatenaryBuilder {
             }
         }
 
-        // 2. Build ordered holder positions for Feeder 1 (x = 0 .. 1498)
-        //    Includes an explicit diagonal 4-section corner crossing around x = 320 (20 * 16):
-        //      (baseX + 304, holderY, trackZ - 1) -> (baseX + 336, holderY, trackZ + 1)
-        //    When trackZ == 0, this simultaneously crosses X section 19->20 AND Z section -1->0 diagonally,
-        //    while staying within |dz| <= 1.0 <= panto_shoe_half_width_m (1.25).
+        // 2. Build ordered holder positions for Feeder 1 (dx = 0 .. 1498)
+        //    Includes an explicit 3D diagonal section-boundary crossing around dx = 320 (crossing 16-block X boundaries
+        //    diagonally in X, Y, and Z while staying strictly within panto_shoe_half_width_m (1.25) and vertical_reach (2.0)):
+        //      (baseX + 304, holderY, trackZ - 1) -> (baseX + 336, holderY + 1, trackZ + 1) -> (baseX + 368, holderY, trackZ - 1)
         List<BlockPos> feeder1Holders = new ArrayList<>();
         for (int dx = 0; dx <= 280; dx += NOMINAL_SPAN_STEP) {
             feeder1Holders.add(new BlockPos(baseX + dx, holderY, trackZ));
         }
         BlockPos diagStart = new BlockPos(baseX + 304, holderY, trackZ - 1);
-        BlockPos diagEnd = new BlockPos(baseX + 336, holderY, trackZ + 1);
+        BlockPos diagEnd = new BlockPos(baseX + 336, holderY + 1, trackZ + 1);
         BlockPos diagReturn = new BlockPos(baseX + 368, holderY, trackZ - 1);
         feeder1Holders.add(diagStart);
         feeder1Holders.add(diagEnd);
