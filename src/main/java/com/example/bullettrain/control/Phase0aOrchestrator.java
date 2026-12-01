@@ -3,12 +3,16 @@ package com.example.bullettrain.control;
 import com.example.bullettrain.CreateBulletTrain;
 import com.example.bullettrain.bridge.cee.CatenaryTapStrategy;
 import com.example.bullettrain.bridge.cee.CeeCircuitBridge;
+import com.example.bullettrain.bridge.cee.FeederTopologyIndex;
 import com.example.bullettrain.bridge.cee.NeoForgeCeeCircuitBridge;
 import com.example.bullettrain.bridge.loconautics.TrainPhysicsBridge;
 import com.example.bullettrain.config.Phase0aConfig;
 import com.example.bullettrain.config.Phase0bConfig;
 import com.example.bullettrain.debug.Phase0aTelemetryLogger;
 import com.example.bullettrain.debug.Phase0bTelemetryLogger;
+import com.george_vi.electroenergetics.content.railway_electrification.catenary.CatenaryConnection;
+import com.george_vi.electroenergetics.foundation.nodes.InWorldNode;
+import com.george_vi.electroenergetics.simulation.infrastructure.InfrastructureSavedData;
 import com.lycoris.loconautics.trainphysics.SableTrain;
 import com.lycoris.loconautics.trainphysics.drive.SableTrainDriver;
 import com.lycoris.loconautics.trainphysics.state.SableTrainRegistry;
@@ -828,6 +832,10 @@ public final class Phase0aOrchestrator {
     }
 
     public String formatPhase0bStatus() {
+        return formatPhase0bStatus(null);
+    }
+
+    public String formatPhase0bStatus(@Nullable ServerLevel level) {
         StringBuilder sb = new StringBuilder();
         sb.append(String.format(
                 Locale.ROOT,
@@ -844,6 +852,27 @@ public final class Phase0aOrchestrator {
                 Phase0bConfig.maxResultAgeTicks(),
                 this.lastServerTickMs
         ));
+
+        if (level != null) {
+            InfrastructureSavedData sd = InfrastructureSavedData.load(level);
+            Set<CatenaryConnection> catenaries = sd.getAllCatenaryConnections();
+            FeederTopologyIndex idx = new FeederTopologyIndex();
+            idx.refresh(sd, sd.ticker.lastResults != null ? sd.ticker.lastResults.circuitBuilder : null, level.getServer().getTickCount(), true);
+            java.util.Set<String> catenaryFeeders = new java.util.TreeSet<>();
+            for (CatenaryConnection cc : catenaries) {
+                String fid = idx.resolveFeederId(sd, new InWorldNode(0, cc.pos1()));
+                if (!FeederTopologyIndex.FEEDER_NONE.equals(fid)) {
+                    catenaryFeeders.add(fid);
+                }
+            }
+            sb.append(String.format(
+                    Locale.ROOT,
+                    " catenary_spans=%d catenary_feeders=%d(%s)",
+                    catenaries.size(),
+                    catenaryFeeders.size(),
+                    String.join(",", catenaryFeeders)
+            ));
+        }
 
         List<UUID> ids = activeTrainIds();
         sb.append(" trains=").append(ids.size());

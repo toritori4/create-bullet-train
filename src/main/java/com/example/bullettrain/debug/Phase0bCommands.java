@@ -1,6 +1,7 @@
 package com.example.bullettrain.debug;
 
 import com.example.bullettrain.bridge.cee.CatenaryTapStrategy;
+import com.example.bullettrain.config.Phase0aConfig;
 import com.example.bullettrain.control.Phase0aOrchestrator;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
@@ -9,9 +10,12 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.UUID;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 
 /**
@@ -215,12 +219,79 @@ public final class Phase0bCommands {
                                 // /btdebug phase0b status
                                 .then(Commands.literal("status")
                                         .executes(ctx -> {
-                                            String status = orchestrator.formatPhase0bStatus();
+                                            String status = orchestrator.formatPhase0bStatus(ctx.getSource().getLevel());
                                             ctx.getSource().sendSuccess(() -> Component.literal("[Phase0B] " + status), false);
                                             return 1;
                                         }))
+                                // /btdebug phase0b build_catenary (pre-test 2-feeder catenary world setup ONLY)
+                                .then(Commands.literal("build_catenary")
+                                        .executes(ctx -> executeBuildCatenary(ctx.getSource())))
                         )
         );
+    }
+
+    private int executeBuildCatenary(CommandSourceStack source) {
+        // Safety guard (Guardrail #1): NEVER mutate world blocks during recording or train motion
+        if (orchestrator.telemetryLogger().isRecording() || orchestrator.phase0bTelemetryLogger().isRecording()) {
+            source.sendFailure(Component.literal(
+                    "[Phase0B] Refused build_catenary: telemetry recording is active. Stop recording before world setup."
+            ));
+            return 0;
+        }
+        double stopThreshold = Phase0aConfig.stopSpeedThresholdBps();
+        for (UUID trainId : orchestrator.activeTrainIds()) {
+            double speed = orchestrator.physicsBridge().getLastMeasuredSpeedBps(trainId);
+            if (speed > stopThreshold) {
+                source.sendFailure(Component.literal(String.format(
+                        Locale.ROOT,
+                        "[Phase0B] Refused build_catenary: train %s is moving (%.2f b/s). World edits are forbidden during motion.",
+                        trainId.toString().substring(0, 8),
+                        speed
+                )));
+                return 0;
+            }
+        }
+
+        ServerLevel level = source.getLevel();
+        try {
+            BlockPos trackOrigin = Phase0bCatenaryBuilder.detectTrackOrigin(level);
+            Phase0bCatenaryBuilder.BuildResult r = Phase0bCatenaryBuilder.buildTwoFeederCatenary(level, trackOrigin);
+            source.sendSuccess(
+                    () -> Component.literal(String.format(
+                            Locale.ROOT,
+                            "[Phase0B] Built 2-feeder catenary along +X (trackOrigin=(%d,%d,%d) holderY=%d pregen_chunks=%d holders=%d):\n"
+                                    + "  Feeder 1 (%s): (%d,%d,%d) -> (%d,%d,%d) [%d spans, GOLD marker @ terminal, REDSTONE @ air-section]\n"
+                                    + "    Diagonal section-boundary span: (%d,%d,%d) -> (%d,%d,%d)\n"
+                                    + "  Air-Section (unconnected galvanic gap): x=%d | x=%d\n"
+                                    + "  Feeder 2 (%s): (%d,%d,%d) -> (%d,%d,%d) [%d spans, DIAMOND marker @ terminal]\n"
+                                    + "  Distinct feeders verified: %s\n"
+                                    + "  Substation 1 terminal: (%d, %d, %d) | Substation 2 terminal: (%d, %d, %d)",
+                            r.trackOrigin().getX(), r.trackOrigin().getY(), r.trackOrigin().getZ(),
+                            r.holderY(),
+                            r.pregeneratedChunks(),
+                            r.holdersPlaced(),
+                            r.feeder1Id(),
+                            r.feeder1Terminal().getX(), r.feeder1Terminal().getY(), r.feeder1Terminal().getZ(),
+                            r.feeder1End().getX(), r.feeder1End().getY(), r.feeder1End().getZ(),
+                            r.feeder1Spans(),
+                            r.diagonalSpanStart().getX(), r.diagonalSpanStart().getY(), r.diagonalSpanStart().getZ(),
+                            r.diagonalSpanEnd().getX(), r.diagonalSpanEnd().getY(), r.diagonalSpanEnd().getZ(),
+                            r.feeder1End().getX(), r.feeder2Terminal().getX(),
+                            r.feeder2Id(),
+                            r.feeder2Terminal().getX(), r.feeder2Terminal().getY(), r.feeder2Terminal().getZ(),
+                            r.feeder2End().getX(), r.feeder2End().getY(), r.feeder2End().getZ(),
+                            r.feeder2Spans(),
+                            r.feedersDistinct(),
+                            r.feeder1Terminal().getX(), r.feeder1Terminal().getY(), r.feeder1Terminal().getZ(),
+                            r.feeder2Terminal().getX(), r.feeder2Terminal().getY(), r.feeder2Terminal().getZ()
+                    )),
+                    true
+            );
+            return r.holdersPlaced();
+        } catch (Exception e) {
+            source.sendFailure(Component.literal("[Phase0B] build_catenary failed: " + e.getMessage()));
+            return 0;
+        }
     }
 
     private int setBenchUpdate(CommandSourceStack source, Phase0aOrchestrator.BenchUpdateMode mode) {
