@@ -285,6 +285,7 @@ Sable `2.0.6` および `sable_rapier` `2.0.6` の全クラス・JNI 定義を�
   1. `ChunkStatus.FULL` 到達済み（`ServerChunkCache#getChunkNow(cx, cz) != null` 等）
   2. 必要 Ticking 状態到達済み（少なくとも `PhysicsChunkTicketManager.isChunkLoadedEnough(level, cx, cz)` == `DistanceManager#inBlockTickingRange(chunkLong)` を満たし、Tier 1 車体占有チャンクは `inEntityTickingRange` 維持）
   3. **Sable コライダー準備完了の試験用推定値:** **`ChunkStatus.FULL`（＋必要 Ticking 状態）到達後 `+2 tick`** を経過していること（Step 2 の実機試験で校正対象として記録する）。
+- **Step 2 実機校正結果（2026-12-01 確定）:** 事前生成済み平坦直線試験線（2,500 ブロック）上での `0A-T2` 連続 10 回（うち無人 3 回）および `0A-T5` 予算枯渇 3 回において、`collider_ready_delay_ticks = 2`（`ChunkStatus.FULL` ＋ `PhysicsChunkTicketManager.isChunkLoadedEnough` ＋ `+2 tick`）設定で初速 75.0 b/s 走行時のコライダー未準備スタール・脱線・アンロード・許可超過がいずれも **0 件** であることを確認した。未生成チャンクを含む Phase 2〜3 試験時には再校正を行うこと。
 
 ---
 
