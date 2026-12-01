@@ -1,9 +1,7 @@
 {
   "schemaVersion": "1.0",
-  "phase": "phase0a",
-  "excludedInPhase0A": [
-    "create_electro_energetics"
-  ],
+  "phase": "phase0b",
+  "excludedInPhase0B": [],
   "platform": {
     "minecraft": "1.21.1",
     "neoforge": "21.1.268",
@@ -88,6 +86,16 @@
       "gradleConfiguration": "implementation",
       "sizeBytes": 5282590,
       "sha256": "f0e9733e1fa5c95c2386ae9feadab75fc1765caf96d126f8db32f0a2c44f8e9e"
+    },
+    {
+      "id": "create_electro_energetics",
+      "name": "Create Electro Energetics",
+      "modId": "electroenergetics",
+      "version": "1.21.1-1.1.4",
+      "file": "libs/electroenergetics-1.21.1-1.1.4.jar",
+      "gradleConfiguration": "implementation",
+      "sizeBytes": 4774719,
+      "sha256": "2362decf60ace66037eb2ae79f34fed57b5f152e0435164f5f91912ea837052f"
     }
   ],
   "bundledJarJar": [
@@ -171,6 +179,15 @@
       "version": "4.3.2",
       "sizeBytes": 3359227,
       "sha256": "774b83887d882dc47cd4d29d140cef0c8677747a6fe7799649f490926a4e0265"
+    },
+    {
+      "parent": "libs/electroenergetics-1.21.1-1.1.4.jar",
+      "jarjarPath": "META-INF/jarjar/sable-companion-common-1.21.1-1.6.0.jar",
+      "group": "dev.ryanhcode.sable",
+      "artifact": "sable-companion-common-1.21.1",
+      "version": "1.6.0",
+      "sizeBytes": 35444,
+      "sha256": "873633e35046e3761b277ff8a1ecad0d55d9a3014fa81a0b084c9aecba1f3bed"
     }
   ]
 }
