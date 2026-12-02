@@ -232,7 +232,7 @@ public final class Phase0bCommands {
 
     private int executeBuildCatenary(CommandSourceStack source) {
         // Safety guard (Guardrail #1): NEVER mutate world blocks during recording or train motion
-        if (orchestrator.telemetryLogger().isRecording() || orchestrator.phase0bTelemetryLogger().isRecording()) {
+        if (orchestrator.isAnyRecordingActive()) {
             source.sendFailure(Component.literal(
                     "[Phase0B] Refused build_catenary: telemetry recording is active. Stop recording before world setup."
             ));

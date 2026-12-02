@@ -1,8 +1,11 @@
 package com.example.bullettrain.bridge.cee;
 
+import com.example.bullettrain.control.TrainConsistSnapshot;
+import com.example.bullettrain.rollingstock.HvBusCoupler;
 import com.george_vi.electroenergetics.foundation.nodes.InWorldNodeConnection;
 import com.lycoris.loconautics.trainphysics.SableTrain;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
+import java.util.List;
 import java.util.UUID;
 import javax.annotation.Nullable;
 import net.minecraft.server.level.ServerLevel;
@@ -49,6 +52,60 @@ public interface CeeCircuitBridge {
     }
 
     /**
+     * Per-pantograph snapshot inside a multi-car consist (Phase 1 Stage 1A).
+     */
+    record PantoSnapshot(
+            int canonicalCarIndex,
+            String feederId,
+            PantoState state,
+            boolean connected,
+            @Nullable InWorldNodeConnection activeSpan,
+            float activeSpanT,
+            int connectingTicks
+    ) {
+        public static final PantoSnapshot ABSENT = new PantoSnapshot(
+                -1,
+                FeederTopologyIndex.FEEDER_NONE,
+                PantoState.DISCONNECTED,
+                false,
+                null,
+                0.5f,
+                0
+        );
+    }
+
+    /**
+     * Multi-car consist Step 1.5 observation covering 2-pantograph sensing, HV bus tie breaker state,
+     * independent control/safety link status, and 2-stage BBM state across all units (Phase 1 Stage 1A).
+     */
+    record ConsistStep15Observation(
+            long circuitGen,
+            HvBusCoupler.BreakerMode breakerMode,
+            boolean tieBreakerClosed,
+            boolean controlLinkActive,
+            List<PantoSnapshot> pantographs,
+            int connectedUnitCount,
+            boolean anyPantoConnected,
+            boolean anySwitchingBreak,
+            boolean anyConnecting,
+            int maxConnectingTicks,
+            boolean bridgingDetected,
+            boolean forceDisconnectActive,
+            boolean delayFaultActive,
+            boolean invalidatedThisTick,
+            boolean wasEnergizedRecently,
+            Step15Observation primaryStep15
+    ) {
+        public PantoSnapshot panto1() {
+            return pantographs.isEmpty() ? PantoSnapshot.ABSENT : pantographs.get(0);
+        }
+
+        public PantoSnapshot panto2() {
+            return pantographs.size() < 2 ? PantoSnapshot.ABSENT : pantographs.get(1);
+        }
+    }
+
+    /**
      * Immutable solved electrical snapshot published asynchronously by {@code FinishElectricSimulationEvent}
      * and read without blocking in Phase 4A.
      */
@@ -62,11 +119,47 @@ public interface CeeCircuitBridge {
             boolean bridgingDetected,
             double signedWireVoltageV,
             double drawnCurrentA,
+            double maxPantoCurrentA,
             double drawnPowerW,
             double regenInjectedW,
             double regenAcceptedW,
+            int hvEnergizedUnits,
             double ceeSolveMs
     ) {
+        public SolvedCircuitSnapshot(
+                long circuitGen,
+                long enqueuedTick,
+                long solvedTick,
+                int solverLatencyTicks,
+                String feederId,
+                boolean connectedInCircuit,
+                boolean bridgingDetected,
+                double signedWireVoltageV,
+                double drawnCurrentA,
+                double drawnPowerW,
+                double regenInjectedW,
+                double regenAcceptedW,
+                double ceeSolveMs
+        ) {
+            this(
+                    circuitGen,
+                    enqueuedTick,
+                    solvedTick,
+                    solverLatencyTicks,
+                    feederId,
+                    connectedInCircuit,
+                    bridgingDetected,
+                    signedWireVoltageV,
+                    drawnCurrentA,
+                    drawnCurrentA,
+                    drawnPowerW,
+                    regenInjectedW,
+                    regenAcceptedW,
+                    connectedInCircuit ? 1 : 0,
+                    ceeSolveMs
+            );
+        }
+
         public double wireVoltageMagV() {
             return Math.abs(signedWireVoltageV);
         }
@@ -88,11 +181,52 @@ public interface CeeCircuitBridge {
             double wireVoltageV,
             double signedWireVoltageV,
             double drawnCurrentA,
+            double maxPantoCurrentA,
             double drawnPowerW,
             double regenInjectedW,
             double regenAcceptedW,
+            int hvEnergizedUnits,
             double ceeSolveMs
     ) {
+        public Phase4aEvaluation(
+                long resultGen,
+                int resultAgeTicks,
+                boolean resultValid,
+                boolean ttlExpired,
+                boolean genMismatch,
+                boolean underVoltage,
+                boolean bridgingDetected,
+                long mainThreadWaitNs,
+                int solverLatencyTicks,
+                double wireVoltageV,
+                double signedWireVoltageV,
+                double drawnCurrentA,
+                double drawnPowerW,
+                double regenInjectedW,
+                double regenAcceptedW,
+                double ceeSolveMs
+        ) {
+            this(
+                    resultGen,
+                    resultAgeTicks,
+                    resultValid,
+                    ttlExpired,
+                    genMismatch,
+                    underVoltage,
+                    bridgingDetected,
+                    mainThreadWaitNs,
+                    solverLatencyTicks,
+                    wireVoltageV,
+                    signedWireVoltageV,
+                    drawnCurrentA,
+                    drawnCurrentA,
+                    drawnPowerW,
+                    regenInjectedW,
+                    regenAcceptedW,
+                    resultValid ? 1 : 0,
+                    ceeSolveMs
+            );
+        }
     }
 
     /**
@@ -136,6 +270,44 @@ public interface CeeCircuitBridge {
             boolean forceTopologyRecreate,
             long obsTick
     );
+
+    /**
+     * Phase 1 Stage 1A: Multi-car consist Step 1.5 observation covering 2-pantograph sensing,
+     * {@link HvBusCoupler} tie-breaker arbitration, and 2-stage Break-Before-Make.
+     */
+    ConsistStep15Observation step15ObserveConsist(
+            ServerLevel level,
+            TrainConsistSnapshot consist,
+            long obsTick
+    );
+
+    /**
+     * Phase 1 Stage 1A: Non-blocking Phase 4A snapshot consumption for a consist.
+     */
+    Phase4aEvaluation phase4aConsumeConsistNonBlocking(
+            UUID consistId,
+            ConsistStep15Observation step15,
+            long obsTick
+    );
+
+    /**
+     * Phase 1 Stage 1A: Non-blocking Phase 4B intent enqueue for a multi-car consist with
+     * virtual {@code 0.02 Ohm} HV bus couplers and per-unit load distribution.
+     */
+    void phase4bEnqueueConsistIntent(
+            ServerLevel level,
+            TrainConsistSnapshot consist,
+            ConsistStep15Observation step15,
+            double targetConsistLoadResistanceOhm,
+            double regenInjectedW,
+            double regenReferenceVoltageSignedV,
+            boolean forceTopologyRecreate,
+            long obsTick
+    );
+
+    void setBreakerMode(UUID consistId, HvBusCoupler.BreakerMode mode);
+
+    HvBusCoupler.BreakerMode getBreakerMode(UUID consistId);
 
     void setTapStrategyMode(CatenaryTapStrategy.Mode mode);
 

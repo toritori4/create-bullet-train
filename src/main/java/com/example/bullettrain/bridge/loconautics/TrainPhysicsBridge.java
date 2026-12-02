@@ -5,9 +5,13 @@ import com.example.bullettrain.bridge.cee.CeeCircuitBridge;
 import com.example.bullettrain.config.Phase0aConfig;
 import com.example.bullettrain.config.Phase0bConfig;
 import com.example.bullettrain.control.ProtectionEnvelopeController;
+import com.example.bullettrain.control.TrainConsistSnapshot;
 import com.example.bullettrain.debug.Phase0aTelemetryLogger;
 import com.example.bullettrain.debug.Phase0bTelemetryLogger;
+import com.example.bullettrain.debug.Phase1aTelemetryLogger;
+import com.example.bullettrain.rollingstock.HvBusCoupler;
 import com.lycoris.loconautics.trainphysics.SableTrain;
+import com.lycoris.loconautics.trainphysics.TrainConsist;
 import com.lycoris.loconautics.trainphysics.drive.SableTrainDriver;
 import com.lycoris.loconautics.trainphysics.state.CartEvent;
 import com.lycoris.loconautics.trainphysics.state.CartLifecycle;
@@ -23,6 +27,11 @@ import dev.ryanhcode.sable.neoforge.event.ForgeSablePrePhysicsTickEvent;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import dev.ryanhcode.sable.sublevel.SubLevel;
 import dev.ryanhcode.sable.sublevel.system.SubLevelPhysicsSystem;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -148,6 +157,46 @@ public final class TrainPhysicsBridge implements CartStateStore {
     }
 
     /**
+     * Phase 1 Stage 1A multi-car EMU electrical, HV bus, and chunk telemetry context attached to
+     * {@link ObservationContext} for 1:1 aligned 41-column CSV logging.
+     */
+    public record Phase1aTickContext(
+            int consistCars,
+            long circuitGen,
+            long resultGen,
+            int resultAgeTicks,
+            boolean resultValid,
+            String panto1Feeder,
+            CeeCircuitBridge.PantoState panto1State,
+            boolean panto1Connected,
+            String panto2Feeder,
+            CeeCircuitBridge.PantoState panto2State,
+            boolean panto2Connected,
+            HvBusCoupler.BreakerMode breakerMode,
+            boolean tieBreakerClosed,
+            int hvEnergizedUnits,
+            boolean controlLinkActive,
+            boolean bridgingDetected,
+            long mainThreadWaitNs,
+            int solverLatencyTicks,
+            double wireVoltageV,
+            double drawnCurrentA,
+            double maxPantoCurrentA,
+            double drawnPowerW,
+            double consistLengthBlocks,
+            int baselineLoadedChunks,
+            int hsrAddedChunks,
+            int tier1EffectiveChunks,
+            int tier2EffectiveChunks,
+            boolean allCarsTier1Covered,
+            int stickyPermitRevoked,
+            double ceeSolveMs,
+            double tickMs,
+            String benchTag
+    ) {
+    }
+
+    /**
      * Snapshot of main-thread observation accompanying a submitted {@link PhysicsCommand} for telemetry alignment.
      */
     public record ObservationContext(
@@ -160,7 +209,8 @@ public final class TrainPhysicsBridge implements CartStateStore {
             Vector3d travelDir,
             boolean hasObsBodyPos,
             int travelSign,
-            @Nullable Phase0bTickContext phase0b
+            @Nullable Phase0bTickContext phase0b,
+            @Nullable Phase1aTickContext phase1a
     ) {
         public ObservationContext(
                 long obsTick,
@@ -173,7 +223,22 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 boolean hasObsBodyPos,
                 int travelSign
         ) {
-            this(obsTick, obsTipS, permitEndS, envV, effectiveLoadedChunks, obsBodyPos, travelDir, hasObsBodyPos, travelSign, null);
+            this(obsTick, obsTipS, permitEndS, envV, effectiveLoadedChunks, obsBodyPos, travelDir, hasObsBodyPos, travelSign, null, null);
+        }
+
+        public ObservationContext(
+                long obsTick,
+                double obsTipS,
+                double permitEndS,
+                double envV,
+                int effectiveLoadedChunks,
+                Vector3d obsBodyPos,
+                Vector3d travelDir,
+                boolean hasObsBodyPos,
+                int travelSign,
+                @Nullable Phase0bTickContext phase0b
+        ) {
+            this(obsTick, obsTipS, permitEndS, envV, effectiveLoadedChunks, obsBodyPos, travelDir, hasObsBodyPos, travelSign, phase0b, null);
         }
     }
 
@@ -195,7 +260,8 @@ public final class TrainPhysicsBridge implements CartStateStore {
             boolean hsrIntervening,
             boolean failSafe,
             double effectiveBrakeAccel,
-            boolean wasLoconauticsPowered
+            boolean wasLoconauticsPowered,
+            @Nullable UUID leadTrainId
     ) {
     }
 
@@ -209,6 +275,11 @@ public final class TrainPhysicsBridge implements CartStateStore {
 
         @Nullable
         StructuralFingerprint fingerprint;
+        @Nullable
+        String consistTopologyFingerprint;
+        final Map<UUID, StructuralFingerprint> carFingerprints = new HashMap<>();
+        @Nullable
+        UUID leadTrainId;
         @Nullable
         PhysicsCommand latestCommand;
         @Nullable
@@ -240,7 +311,11 @@ public final class TrainPhysicsBridge implements CartStateStore {
     private final Phase0aTelemetryLogger telemetryLogger;
     @Nullable
     private final Phase0bTelemetryLogger phase0bTelemetryLogger;
+    @Nullable
+    private final Phase1aTelemetryLogger phase1aTelemetryLogger;
     private final Map<UUID, TrainSlot> slots = new ConcurrentHashMap<>();
+    private final Map<UUID, UUID> trainToConsist = new ConcurrentHashMap<>();
+    private final Map<UUID, List<UUID>> consistMembers = new ConcurrentHashMap<>();
     private final AtomicLong cmdIdGenerator = new AtomicLong(1L);
 
     private volatile ControlMode controlMode = ControlMode.HSR_PROTECTION;
@@ -252,7 +327,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
             ProtectionEnvelopeController envelopeController,
             Phase0aTelemetryLogger telemetryLogger
     ) {
-        this(envelopeController, telemetryLogger, null);
+        this(envelopeController, telemetryLogger, null, null);
     }
 
     public TrainPhysicsBridge(
@@ -260,9 +335,19 @@ public final class TrainPhysicsBridge implements CartStateStore {
             Phase0aTelemetryLogger telemetryLogger,
             @Nullable Phase0bTelemetryLogger phase0bTelemetryLogger
     ) {
+        this(envelopeController, telemetryLogger, phase0bTelemetryLogger, null);
+    }
+
+    public TrainPhysicsBridge(
+            ProtectionEnvelopeController envelopeController,
+            Phase0aTelemetryLogger telemetryLogger,
+            @Nullable Phase0bTelemetryLogger phase0bTelemetryLogger,
+            @Nullable Phase1aTelemetryLogger phase1aTelemetryLogger
+    ) {
         this.envelopeController = Objects.requireNonNull(envelopeController, "envelopeController");
         this.telemetryLogger = Objects.requireNonNull(telemetryLogger, "telemetryLogger");
         this.phase0bTelemetryLogger = phase0bTelemetryLogger;
+        this.phase1aTelemetryLogger = phase1aTelemetryLogger;
     }
 
     /**
@@ -415,6 +500,90 @@ public final class TrainPhysicsBridge implements CartStateStore {
     }
 
     /**
+     * Verifies multi-car consist structural identity &amp; coupling topology on the main thread
+     * (Phase 1 Stage 1A). Detects live knuckle coupling/decoupling and Sable split/merge even when
+     * {@code CartEvent.SPLIT}/{@code MERGED} do not fire, immediately incrementing {@code liveGeneration}.
+     */
+    public void verifyConsistIdentity(
+            TrainConsistSnapshot consist,
+            boolean isStopped,
+            boolean forwardPermitValid
+    ) {
+        UUID consistId = consist.consistId();
+        TrainSlot slot = slots.computeIfAbsent(consistId, TrainSlot::new);
+        slot.leadTrainId = consist.leadCar().trainId();
+
+        List<UUID> memberIds = consist.allTrainIds();
+        List<UUID> previousMembers = consistMembers.put(consistId, memberIds);
+        if (previousMembers != null) {
+            for (UUID oldMember : previousMembers) {
+                if (!memberIds.contains(oldMember)) {
+                    trainToConsist.remove(oldMember, consistId);
+                }
+            }
+        }
+        for (UUID memberId : memberIds) {
+            trainToConsist.put(memberId, consistId);
+        }
+
+        // Update single-car structural fingerprint from lead car for backward compatibility
+        TrainConsistSnapshot.CarSnapshot lead = consist.leadCar();
+        StructuralFingerprint leadFp = new StructuralFingerprint(
+                lead.trainId(),
+                consist.dimension(),
+                lead.subLevelId(),
+                lead.runtimeId()
+        );
+        if (slot.fingerprint == null) {
+            slot.fingerprint = leadFp;
+        } else if (!consist.isMultiCar() && !slot.fingerprint.equals(leadFp)) {
+            slot.fingerprint = leadFp;
+        }
+
+        String currentTopo = consist.topologyFingerprint();
+        if (slot.consistTopologyFingerprint == null) {
+            slot.consistTopologyFingerprint = currentTopo;
+            refreshCarFingerprints(slot, consist);
+        } else if (!slot.consistTopologyFingerprint.equals(currentTopo)) {
+            slot.consistTopologyFingerprint = currentTopo;
+            refreshCarFingerprints(slot, consist);
+            slot.liveGeneration++;
+            slot.generationReestablishRequired = true;
+            slot.genMismatchObservedSinceBump = false;
+            envelopeController.latchGenerationLockout(consistId);
+            CreateBulletTrain.LOGGER.info(
+                    "[Phase1A] Consist topology changed for consist {} ({} car(s)) -> liveGeneration={}",
+                    consistId,
+                    consist.carCount(),
+                    slot.liveGeneration
+            );
+        } else if (slot.carFingerprints.isEmpty()) {
+            refreshCarFingerprints(slot, consist);
+        }
+
+        if (slot.generationReestablishRequired
+                && !slot.manualGenBumpPending
+                && slot.genMismatchObservedSinceBump
+                && isStopped
+                && !consist.anyDerailed()
+                && forwardPermitValid) {
+            slot.controllerGeneration = slot.liveGeneration;
+            slot.generationReestablishRequired = false;
+            slot.genMismatchObservedSinceBump = false;
+        }
+    }
+
+    private static void refreshCarFingerprints(TrainSlot slot, TrainConsistSnapshot consist) {
+        slot.carFingerprints.clear();
+        for (TrainConsistSnapshot.CarSnapshot car : consist.canonicalCars()) {
+            slot.carFingerprints.put(
+                    car.trainId(),
+                    new StructuralFingerprint(car.trainId(), consist.dimension(), car.subLevelId(), car.runtimeId())
+            );
+        }
+    }
+
+    /**
      * Verifies structural identity {@code (trainId, dim, subLevelId, runtimeId)} on the main thread
      * and increments {@code liveGeneration} if changed. Also handles automatic re-establishment for
      * natural (non-injected) lifecycle transitions once safely stopped with valid permit.
@@ -502,16 +671,26 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 prev.travelDir(),
                 prev.hasObsBodyPos(),
                 prev.travelSign(),
-                prev.phase0b()
+                prev.phase0b(),
+                prev.phase1a()
         );
     }
 
     public void removeTrain(UUID trainId) {
         slots.remove(trainId);
+        List<UUID> members = consistMembers.remove(trainId);
+        if (members != null) {
+            for (UUID memberId : members) {
+                trainToConsist.remove(memberId, trainId);
+            }
+        }
+        trainToConsist.remove(trainId);
     }
 
     public void clearAll() {
         slots.clear();
+        trainToConsist.clear();
+        consistMembers.clear();
     }
 
     // -------------------------------------------------------------------------
@@ -530,20 +709,33 @@ public final class TrainPhysicsBridge implements CartStateStore {
         if (trainId == null) {
             return;
         }
+        UUID consistId = trainToConsist.getOrDefault(trainId, trainId);
         if (event == CartEvent.REMOVED) {
-            slots.remove(trainId);
-            envelopeController.removeTrain(trainId);
+            List<UUID> members = consistMembers.get(consistId);
+            if (members != null && members.size() > 1) {
+                // One car removed from a multi-car consist: immediately trip fail-safe on the consist
+                TrainSlot slot = slots.computeIfAbsent(consistId, TrainSlot::new);
+                slot.liveGeneration++;
+                slot.generationReestablishRequired = true;
+                slot.genMismatchObservedSinceBump = false;
+                envelopeController.latchGenerationLockout(consistId);
+                trainToConsist.remove(trainId);
+                return;
+            }
+            removeTrain(consistId);
+            envelopeController.removeTrain(consistId);
             return;
         }
-        TrainSlot slot = slots.computeIfAbsent(trainId, TrainSlot::new);
+        TrainSlot slot = slots.computeIfAbsent(consistId, TrainSlot::new);
         slot.liveGeneration++;
         slot.generationReestablishRequired = true;
         slot.genMismatchObservedSinceBump = false;
-        envelopeController.latchGenerationLockout(trainId);
+        envelopeController.latchGenerationLockout(consistId);
         CreateBulletTrain.LOGGER.info(
-                "[Phase0A] CartLifecycle event {} for train {} -> liveGeneration={}",
+                "[Phase0A] CartLifecycle event {} for train {} (consist {}) -> liveGeneration={}",
                 event,
                 trainId,
+                consistId,
                 slot.liveGeneration
         );
     }
@@ -551,11 +743,14 @@ public final class TrainPhysicsBridge implements CartStateStore {
     @Override
     public void retain(Set<UUID> trainIds, Set<UUID> subLevelIds) {
         slots.keySet().removeIf(id -> !trainIds.contains(id));
+        trainToConsist.keySet().removeIf(id -> !trainIds.contains(id));
+        consistMembers.keySet().removeIf(id -> !trainIds.contains(id));
     }
 
     @Override
     public String describe(UUID trainId, UUID subLevelId) {
-        TrainSlot slot = trainId != null ? slots.get(trainId) : null;
+        UUID consistId = trainId != null ? trainToConsist.getOrDefault(trainId, trainId) : null;
+        TrainSlot slot = consistId != null ? slots.get(consistId) : null;
         if (slot == null) {
             return "bullet_train:untracked";
         }
@@ -568,6 +763,74 @@ public final class TrainPhysicsBridge implements CartStateStore {
     // Physics Boundary Hook A: ForgeSablePrePhysicsTickEvent (EventPriority.HIGH)
     // Runs BEFORE Loconautics SableTrainDriver#onPhysicsTick (EventPriority.NORMAL)
     // -------------------------------------------------------------------------
+
+    private record CarPhysicsEntry(
+            SableTrain train,
+            ServerSubLevel subLevel,
+            @Nullable RigidBodyHandle handle
+    ) {
+    }
+
+    private Map<UUID, List<CarPhysicsEntry>> groupConsistsInLevel(
+            ServerLevel level,
+            ServerSubLevelContainer container
+    ) {
+        Map<UUID, List<CarPhysicsEntry>> groups = new LinkedHashMap<>();
+        List<SableTrain> liveTrains = new ArrayList<>();
+        for (SableTrain train : SableTrainRegistry.all()) {
+            if (train.level() == level && !train.isGhost()) {
+                liveTrains.add(train);
+            }
+        }
+        if (liveTrains.isEmpty()) {
+            return groups;
+        }
+        liveTrains.sort(Comparator.comparing(SableTrain::id));
+
+        for (SableTrain train : liveTrains) {
+            ServerSubLevel subLevel = resolveSubLevel(container, train);
+            if (subLevel == null) {
+                continue;
+            }
+            UUID consistId = resolveConsistIdForPhysics(level, train);
+            groups.computeIfAbsent(consistId, k -> new ArrayList<>())
+                    .add(new CarPhysicsEntry(train, subLevel, RigidBodyHandle.of(subLevel)));
+        }
+        return groups;
+    }
+
+    private UUID resolveConsistIdForPhysics(ServerLevel level, SableTrain train) {
+        UUID mapped = trainToConsist.get(train.id());
+        if (mapped != null) {
+            return mapped;
+        }
+        SableTrain.Car car = train.car();
+        if (car != null && car.subLevelId() != null) {
+            List<UUID> chain = TrainConsist.orderedChainThisTick(level, car.subLevelId());
+            if (chain != null && chain.size() > 1) {
+                UUID minId = train.id();
+                for (UUID subId : chain) {
+                    SableTrain member = SableTrainRegistry.bySubLevel(subId);
+                    if (member != null && !member.isGhost() && member.id().compareTo(minId) < 0) {
+                        minId = member.id();
+                    }
+                }
+                return minId;
+            }
+        }
+        return train.id();
+    }
+
+    private static CarPhysicsEntry selectLeadCar(List<CarPhysicsEntry> members, @Nullable UUID preferredLeadId) {
+        if (preferredLeadId != null) {
+            for (CarPhysicsEntry entry : members) {
+                if (preferredLeadId.equals(entry.train().id())) {
+                    return entry;
+                }
+            }
+        }
+        return members.get(0);
+    }
 
     private void onPrePhysicsTickHigh(ForgeSablePrePhysicsTickEvent event) {
         SubLevelPhysicsSystem system = event.getPhysicsSystem();
@@ -586,18 +849,18 @@ public final class TrainPhysicsBridge implements CartStateStore {
         }
 
         ControlMode mode = this.controlMode;
+        Map<UUID, List<CarPhysicsEntry>> consists = groupConsistsInLevel(level, container);
 
-        for (SableTrain train : SableTrainRegistry.all()) {
-            if (train.level() != level || train.isGhost()) {
+        for (Map.Entry<UUID, List<CarPhysicsEntry>> group : consists.entrySet()) {
+            UUID consistId = group.getKey();
+            List<CarPhysicsEntry> members = group.getValue();
+            if (members.isEmpty()) {
                 continue;
             }
-            ServerSubLevel subLevel = resolveSubLevel(container, train);
-            if (subLevel == null) {
-                continue;
-            }
 
-            TrainSlot slot = slots.computeIfAbsent(train.id(), TrainSlot::new);
-            verifyFingerprintInPhysicsBoundary(train, subLevel, slot);
+            TrainSlot slot = slots.computeIfAbsent(consistId, TrainSlot::new);
+            CarPhysicsEntry lead = selectLeadCar(members, slot.leadTrainId);
+            verifyConsistFingerprintsInPhysicsBoundary(consistId, members, slot);
 
             PhysicsCommand cmd = slot.latestCommand;
             CommandStatus status = classifyCommand(cmd, applyTick, slot.liveGeneration);
@@ -623,58 +886,95 @@ public final class TrainPhysicsBridge implements CartStateStore {
 
             // Capture Loconautics driver intent on substep 0 BEFORE HSR HIGH bypass zeroes targetSpeed/powered
             if (substepIdx == 0) {
-                slot.rawDriverPowered = train.isPowered();
-                slot.rawDriverTargetSpeedBps = train.isPowered() ? (train.targetSpeed() * 20.0) : 0.0;
+                boolean anyPowered = false;
+                double leadTargetBps = 0.0;
+                if (lead.train().isPowered()) {
+                    anyPowered = true;
+                    leadTargetBps = lead.train().targetSpeed() * 20.0;
+                } else {
+                    Vector3d leadTan = lead.train().car() != null ? SableTrainDriver.railTangent(lead.train().car()) : null;
+                    for (CarPhysicsEntry entry : members) {
+                        if (entry.train().isPowered()) {
+                            anyPowered = true;
+                            double carTarget = entry.train().targetSpeed() * 20.0;
+                            if (leadTan != null && leadTan.lengthSquared() > 1.0e-9 && entry.train().car() != null) {
+                                Vector3d carTan = SableTrainDriver.railTangent(entry.train().car());
+                                if (carTan != null && carTan.lengthSquared() > 1.0e-9 && carTan.dot(leadTan) < 0.0) {
+                                    carTarget = -carTarget;
+                                }
+                            }
+                            leadTargetBps = carTarget;
+                            break;
+                        }
+                    }
+                }
+                slot.rawDriverPowered = anyPowered;
+                slot.rawDriverTargetSpeedBps = leadTargetBps;
             }
 
             // Optional test-bench virtual throttle (only in HSR_PROTECTION; strictly overridden by HIGH bypass below)
             if (mode == ControlMode.HSR_PROTECTION && slot.testDriveSpeedBps != null) {
                 double driveBps = slot.testDriveSpeedBps;
-                int sign = slot.latestObs != null ? slot.latestObs.travelSign() : 1;
-                train.setPowered(true);
-                train.setBraked(false);
-                train.setServoBrake(false);
-                train.setTargetSpeed((driveBps * sign) / 20.0);
+                Vector3d refDir = resolveReferenceTravelDir(lead, slot.latestObs);
+                for (CarPhysicsEntry entry : members) {
+                    SableTrain carTrain = entry.train();
+                    double tanSign = computeTangentSignAlongDir(carTrain, refDir, slot.latestObs);
+                    carTrain.setPowered(true);
+                    carTrain.setBraked(false);
+                    carTrain.setServoBrake(false);
+                    carTrain.setTargetSpeed((driveBps * tanSign) / 20.0);
+                }
                 if (substepIdx == 0) {
                     slot.rawDriverPowered = true;
-                    slot.rawDriverTargetSpeedBps = driveBps * sign;
+                    double leadSign = computeTangentSignAlongDir(lead.train(), refDir, slot.latestObs);
+                    slot.rawDriverTargetSpeedBps = driveBps * leadSign;
                 }
             }
 
-            // Handle one-shot test launch speed injection cleanly before Loconautics readBackSpeed
+            // Handle one-shot test launch speed injection synchronously across ALL cars + GhostWheelBodies
             if (substepIdx == 0 && slot.pendingLaunchSpeedBps != null) {
                 double launchBps = slot.pendingLaunchSpeedBps;
                 slot.pendingLaunchSpeedBps = null;
                 if (mode == ControlMode.HSR_PROTECTION && hsrIntervening) {
                     CreateBulletTrain.LOGGER.info(
-                            "[Phase0A] Blocked set_speed({}) for train {} (status={}, hsrIntervening=true)",
+                            "[Phase0A] Blocked set_speed({}) for consist {} (status={}, hsrIntervening=true)",
                             launchBps,
-                            train.id(),
+                            consistId,
                             status
                     );
                 } else {
-                    applyInitialSpeedSafely(container, train, subLevel, launchBps, slot.latestObs);
+                    applyConsistInitialSpeedSafely(container, members, lead, launchBps, slot.latestObs);
                 }
             }
 
-            boolean loconauticsPoweredBeforeBypass = train.isPowered();
+            boolean loconauticsPoweredBeforeBypass = false;
+            for (CarPhysicsEntry entry : members) {
+                if (entry.train().isPowered()) {
+                    loconauticsPoweredBeforeBypass = true;
+                    break;
+                }
+            }
 
-            // Strict mode isolation (0A-T1):
-            //   UNCONTROLLED / VANILLA_BRAKE -> NO HIGH bypass, NO LOW impulse.
-            //   HSR_PROTECTION -> HIGH bypass when HSR suppresses traction / applies brake / fail-safe,
-            //                     OR when Phase 0B CEE electric propulsion owns traction (suppresses Loconautics double-drive).
+            // Strict mode isolation (0A-T1) & multi-car synchronous bypass (Stage 1A):
+            // Suppress ALL cars in the consist so ConsistFollow/ConsistPower/ConsistBrake on Cars 2..6 never fight HSR.
             if (mode == ControlMode.HSR_PROTECTION && hsrIntervening) {
-                train.setPowered(false);
-                train.setServoBrake(false);
-                train.setTargetSpeed(0.0);
-                train.setBraked(true);
-                train.setBrakeScale(0.0);
+                for (CarPhysicsEntry entry : members) {
+                    SableTrain carTrain = entry.train();
+                    carTrain.setPowered(false);
+                    carTrain.setServoBrake(false);
+                    carTrain.setTargetSpeed(0.0);
+                    carTrain.setBraked(true);
+                    carTrain.setBrakeScale(0.0);
+                }
             } else if (mode == ControlMode.HSR_PROTECTION && !failSafe && cmd != null && cmd.ceePropulsionActive()) {
-                train.setPowered(false);
-                train.setServoBrake(false);
-                train.setTargetSpeed(0.0);
-                train.setBraked(false);
-                train.setBrakeScale(0.0);
+                for (CarPhysicsEntry entry : members) {
+                    SableTrain carTrain = entry.train();
+                    carTrain.setPowered(false);
+                    carTrain.setServoBrake(false);
+                    carTrain.setTargetSpeed(0.0);
+                    carTrain.setBraked(false);
+                    carTrain.setBrakeScale(0.0);
+                }
             }
 
             slot.activeSubstepPlan = new SubstepPlan(
@@ -687,7 +987,8 @@ public final class TrainPhysicsBridge implements CartStateStore {
                     hsrIntervening,
                     failSafe,
                     effectiveBrake,
-                    loconauticsPoweredBeforeBypass
+                    loconauticsPoweredBeforeBypass,
+                    lead.train().id()
             );
         }
     }
@@ -717,21 +1018,16 @@ public final class TrainPhysicsBridge implements CartStateStore {
         }
 
         ControlMode mode = this.controlMode;
+        Map<UUID, List<CarPhysicsEntry>> consists = groupConsistsInLevel(level, container);
 
-        for (SableTrain train : SableTrainRegistry.all()) {
-            if (train.level() != level || train.isGhost()) {
-                continue;
-            }
-            ServerSubLevel subLevel = resolveSubLevel(container, train);
-            if (subLevel == null) {
-                continue;
-            }
-            RigidBodyHandle handle = RigidBodyHandle.of(subLevel);
-            if (handle == null) {
+        for (Map.Entry<UUID, List<CarPhysicsEntry>> group : consists.entrySet()) {
+            UUID consistId = group.getKey();
+            List<CarPhysicsEntry> members = group.getValue();
+            if (members.isEmpty()) {
                 continue;
             }
 
-            TrainSlot slot = slots.get(train.id());
+            TrainSlot slot = slots.get(consistId);
             if (slot == null) {
                 continue;
             }
@@ -740,20 +1036,53 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 continue;
             }
 
-            // Duplicate-application guard: never apply impulse more than once per (applyTick, substepIdx)
+            // Duplicate-application guard: never apply impulse more than once per (consist, applyTick, substepIdx)
             if (slot.lastAppliedTick == applyTick && slot.lastAppliedSubstepIdx == substepIdx) {
                 continue;
             }
             slot.lastAppliedTick = applyTick;
             slot.lastAppliedSubstepIdx = substepIdx;
 
-            Vector3d bodyVel = handle.getLinearVelocity(new Vector3d());
-            Vector3d railVel = SableTrainDriver.railVelocityUnder(subLevel, train.car());
-            Vector3d relVel = new Vector3d(bodyVel).sub(railVel);
+            CarPhysicsEntry lead = selectLeadCar(members, plan.leadTrainId());
+            if (lead.handle() == null) {
+                continue;
+            }
 
-            Vector3d axis = resolveBrakingAxis(train, relVel);
-            double vAlongAxis = axis != null ? relVel.dot(axis) : relVel.length();
-            double speedBps = Math.abs(vAlongAxis);
+            Vector3d refTravelDir = resolveReferenceTravelDir(lead, plan.obs());
+
+            // Measure mass-weighted consist velocity along aligned rail axes
+            int count = members.size();
+            Vector3d[] carRelVels = new Vector3d[count];
+            Vector3d[] carAxes = new Vector3d[count];
+            double sumMass = 0.0;
+            double sumMassVel = 0.0;
+
+            for (int i = 0; i < count; i++) {
+                CarPhysicsEntry entry = members.get(i);
+                RigidBodyHandle h = entry.handle();
+                if (h == null) {
+                    carRelVels[i] = new Vector3d();
+                    carAxes[i] = refTravelDir != null ? new Vector3d(refTravelDir) : null;
+                    continue;
+                }
+                Vector3d bodyVel = h.getLinearVelocity(new Vector3d());
+                Vector3d railVel = entry.train().car() != null
+                        ? SableTrainDriver.railVelocityUnder(entry.subLevel(), entry.train().car())
+                        : new Vector3d();
+                Vector3d relVel = new Vector3d(bodyVel).sub(railVel);
+                Vector3d axis = resolveAlignedCarAxis(entry.train(), refTravelDir, relVel);
+
+                carRelVels[i] = relVel;
+                carAxes[i] = axis;
+
+                double carMass = resolveTotalTrainMass(container, entry.subLevel());
+                double vAlong = axis != null ? relVel.dot(axis) : relVel.length();
+                sumMass += carMass;
+                sumMassVel += carMass * vAlong;
+            }
+
+            double vConsistAlongDir = sumMass > 0.0 ? (sumMassVel / sumMass) : 0.0;
+            double speedBps = Math.abs(vConsistAlongDir);
             slot.lastMeasuredSpeedBps = speedBps;
 
             double stopThreshold = Phase0aConfig.stopSpeedThresholdBps();
@@ -764,7 +1093,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
 
             if (mode == ControlMode.HSR_PROTECTION) {
                 if (plan.failSafe()) {
-                    envelopeController.notifyFailSafeEvent(train.id(), isStopped);
+                    envelopeController.notifyFailSafeEvent(consistId, isStopped);
                 }
 
                 if (plan.hsrIntervening()) {
@@ -772,14 +1101,15 @@ public final class TrainPhysicsBridge implements CartStateStore {
                     double targetBrake = plan.effectiveBrakeAccel();
                     if (targetBrake > 0.0) {
                         appliedBrake = targetBrake;
-                        applyBrakingOrHoldingImpulse(container, train, subLevel, handle, axis, relVel, vAlongAxis, speedBps, targetBrake, dt, isStopped);
+                        applyConsistBrakingOrHoldingImpulse(
+                                container, members, carRelVels, carAxes, vConsistAlongDir, speedBps, targetBrake, dt, isStopped
+                        );
                     }
                 } else if (plan.command() != null && plan.command().ceePropulsionActive()) {
-                    // Phase 0B CEE electric propulsion: apply uniform dv_world across carriage + all GhostWheelBodies
+                    // Phase 0B/1A CEE electric propulsion: uniform dv_world across ALL cars + ALL GhostWheelBodies
                     double cmdAccel = Math.max(0.0, plan.command().ceeTractionAccelBps2());
-                    int travelSign = plan.obs() != null ? plan.obs().travelSign() : 1;
-                    appliedTraction = applyTractionImpulse(
-                            container, train, subLevel, handle, axis, vAlongAxis, cmdAccel, dt, travelSign
+                    appliedTraction = applyConsistTractionImpulse(
+                            container, members, carAxes, vConsistAlongDir, cmdAccel, dt
                     );
                     appliedBrake = 0.0;
                 } else if (plan.command() != null) {
@@ -790,7 +1120,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
             }
             // In UNCONTROLLED and VANILLA_BRAKE: zero impulse applied, appliedTraction = 0.0, appliedBrake = 0.0
 
-            // Compute realized deceleration across full 1-tick (0.05 s) step on final substep (separating universal drag from applied_brake)
+            // Compute realized deceleration across full 1-tick (0.05 s) step on final substep
             double effectiveDecelBps2 = 0.0;
             boolean isFinalSubstep = substepIdx >= substepCount - 1;
             if (isFinalSubstep) {
@@ -801,111 +1131,130 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 slot.lastTickEndTick = applyTick;
             }
 
-            // Record Phase 0A substep telemetry if active
+            // Record telemetry ONCE per consist aligned 1:1 with the applied PhysicsCommand
             UUID target = this.telemetryTargetTrainId;
-            boolean matchesTarget = target == null || target.equals(train.id());
+            boolean matchesTarget = target == null || target.equals(consistId);
             if (matchesTarget && telemetryLogger.isRecording()) {
-                recordTelemetryRow(subLevel, plan, speedBps, appliedTraction, appliedBrake);
+                recordTelemetryRow(lead.subLevel(), plan, speedBps, appliedTraction, appliedBrake);
             }
-            // Record Phase 0B per-tick telemetry on final substep aligned 1:1 with the applied PhysicsCommand
             if (matchesTarget && isFinalSubstep && phase0bTelemetryLogger != null && phase0bTelemetryLogger.isRecording()) {
-                recordPhase0bTelemetryRow(subLevel, plan, speedBps, appliedTraction, appliedBrake, effectiveDecelBps2);
+                recordPhase0bTelemetryRow(lead.subLevel(), plan, speedBps, appliedTraction, appliedBrake, effectiveDecelBps2);
+            }
+            if (matchesTarget && isFinalSubstep && phase1aTelemetryLogger != null && phase1aTelemetryLogger.isRecording()) {
+                recordPhase1aTelemetryRow(lead.subLevel(), plan, speedBps, appliedTraction, appliedBrake, effectiveDecelBps2);
             }
         }
     }
 
-    private double applyTractionImpulse(
+    private double applyConsistTractionImpulse(
             ServerSubLevelContainer container,
-            SableTrain train,
-            ServerSubLevel subLevel,
-            RigidBodyHandle handle,
-            @Nullable Vector3d axis,
-            double vAlongAxis,
+            List<CarPhysicsEntry> members,
+            Vector3d[] carAxes,
+            double vConsistAlongDir,
             double accelBps2,
-            double dt,
-            int travelSign
+            double dt
     ) {
-        if (axis == null || accelBps2 <= 1.0e-9 || dt <= 1.0e-9) {
+        if (accelBps2 <= 1.0e-9 || dt <= 1.0e-9) {
             return 0.0;
         }
-        double dirSign = travelSign >= 0 ? 1.0 : -1.0;
         double maxSpeedCap = Phase0bConfig.maxSpeedCapBps();
-        double desiredDv = accelBps2 * dt * dirSign;
-        double nextAlong = vAlongAxis + desiredDv;
+        double desiredDv = accelBps2 * dt;
+        double nextAlong = vConsistAlongDir + desiredDv;
         if (Math.abs(nextAlong) > maxSpeedCap) {
             double clampedNext = Math.copySign(maxSpeedCap, nextAlong);
-            desiredDv = clampedNext - vAlongAxis;
-            if (desiredDv * dirSign <= 0.0) {
+            desiredDv = clampedNext - vConsistAlongDir;
+            if (desiredDv <= 0.0) {
                 return 0.0;
             }
         }
-        Vector3d dvWorld = new Vector3d(axis).mul(desiredDv);
-        if (dvWorld.lengthSquared() <= 1.0e-18) {
+        if (desiredDv <= 1.0e-12) {
             return 0.0;
         }
-        applyDeltaVelocityAsImpulse(subLevel, handle, dvWorld);
-        for (UUID wheelId : GhostWheelBodies.wheelBodiesOf(subLevel.getUniqueId())) {
-            SubLevel wheelRaw = container.getSubLevel(wheelId);
-            if (wheelRaw instanceof ServerSubLevel wheelSub && !wheelSub.isRemoved()) {
-                RigidBodyHandle wheelHandle = RigidBodyHandle.of(wheelSub);
-                if (wheelHandle != null) {
-                    applyDeltaVelocityAsImpulse(wheelSub, wheelHandle, dvWorld);
+        double newSpeedAlongDir = vConsistAlongDir + desiredDv;
+
+        for (int i = 0; i < members.size(); i++) {
+            CarPhysicsEntry entry = members.get(i);
+            Vector3d axis = carAxes[i];
+            if (entry.handle() == null || axis == null || axis.lengthSquared() <= 1.0e-12) {
+                continue;
+            }
+            Vector3d dvWorld = new Vector3d(axis).mul(desiredDv);
+            applyDeltaVelocityAsImpulse(entry.subLevel(), entry.handle(), dvWorld);
+            for (UUID wheelId : GhostWheelBodies.wheelBodiesOf(entry.subLevel().getUniqueId())) {
+                SubLevel wheelRaw = container.getSubLevel(wheelId);
+                if (wheelRaw instanceof ServerSubLevel wheelSub && !wheelSub.isRemoved()) {
+                    RigidBodyHandle wheelHandle = RigidBodyHandle.of(wheelSub);
+                    if (wheelHandle != null) {
+                        applyDeltaVelocityAsImpulse(wheelSub, wheelHandle, dvWorld);
+                    }
                 }
             }
+            double tanSign = computeTangentSignAlongDir(entry.train(), axis, null);
+            entry.train().setSpeed((newSpeedAlongDir * tanSign) / 20.0);
         }
-        train.setSpeed((vAlongAxis + desiredDv) / 20.0);
         return Math.abs(desiredDv) / dt;
     }
 
-    private void applyBrakingOrHoldingImpulse(
+    private void applyConsistBrakingOrHoldingImpulse(
             ServerSubLevelContainer container,
-            SableTrain train,
-            ServerSubLevel subLevel,
-            RigidBodyHandle handle,
-            @Nullable Vector3d axis,
-            Vector3d relVel,
-            double vAlongAxis,
+            List<CarPhysicsEntry> members,
+            Vector3d[] carRelVels,
+            Vector3d[] carAxes,
+            double vConsistAlongDir,
             double speedBps,
             double brakeAccel,
             double dt,
             boolean isStopped
     ) {
-        // Compute uniform world-space velocity change dv_world to apply across BOTH the carriage SubLevel
-        // and all rigidly-jointed Loconautics GhostWheelBodies (preventing wheel inertia from absorbing ~23% of b_min).
-        Vector3d dvWorld = null;
+        // Uniform scalar velocity change along each car's aligned rail tangent -> zero inter-car coupler shear!
+        double uniformDvScalar = 0.0;
         if (!isStopped) {
             double actualDecel = Math.min(brakeAccel, speedBps / dt);
-            if (axis != null) {
-                double sign = Math.signum(vAlongAxis);
-                dvWorld = new Vector3d(axis).mul(-actualDecel * dt * sign);
-            } else if (relVel.lengthSquared() > 1.0e-12) {
-                dvWorld = new Vector3d(relVel).normalize().mul(-actualDecel * dt);
-            }
-        } else {
-            // Holding brake at standstill: cancel residual velocity without reversing direction
-            if (axis != null && Math.abs(vAlongAxis) > 1.0e-6) {
-                dvWorld = new Vector3d(axis).mul(-vAlongAxis);
-            } else if (relVel.lengthSquared() > 1.0e-12) {
-                dvWorld = new Vector3d(relVel).mul(-1.0);
-            }
-            if (Math.abs(train.speed()) > 1.0e-6) {
-                train.setSpeed(0.0);
-            }
+            double motionSign = vConsistAlongDir >= 0.0 ? 1.0 : -1.0;
+            uniformDvScalar = -actualDecel * dt * motionSign;
         }
 
-        if (dvWorld == null || dvWorld.lengthSquared() <= 1.0e-18) {
-            return;
-        }
+        for (int i = 0; i < members.size(); i++) {
+            CarPhysicsEntry entry = members.get(i);
+            if (entry.handle() == null) {
+                continue;
+            }
+            Vector3d axis = carAxes[i];
+            Vector3d relVel = carRelVels[i];
+            Vector3d dvWorld = null;
 
-        applyDeltaVelocityAsImpulse(subLevel, handle, dvWorld);
+            if (!isStopped) {
+                if (axis != null && axis.lengthSquared() > 1.0e-12) {
+                    dvWorld = new Vector3d(axis).mul(uniformDvScalar);
+                } else if (relVel.lengthSquared() > 1.0e-12) {
+                    double actualDecel = Math.min(brakeAccel, speedBps / dt);
+                    dvWorld = new Vector3d(relVel).normalize().mul(-actualDecel * dt);
+                }
+            } else {
+                // Holding brake at standstill: cancel each car's residual velocity without reversing direction
+                double carAlong = axis != null ? relVel.dot(axis) : 0.0;
+                if (axis != null && Math.abs(carAlong) > 1.0e-6) {
+                    dvWorld = new Vector3d(axis).mul(-carAlong);
+                } else if (relVel.lengthSquared() > 1.0e-12) {
+                    dvWorld = new Vector3d(relVel).mul(-1.0);
+                }
+                if (Math.abs(entry.train().speed()) > 1.0e-6) {
+                    entry.train().setSpeed(0.0);
+                }
+            }
 
-        // Apply matching per-body mass * dvWorld impulse to every attached GhostWheelBody rigid body
-        for (UUID wheelId : GhostWheelBodies.wheelBodiesOf(subLevel.getUniqueId())) {
-            SubLevel wheelRaw = container.getSubLevel(wheelId);
-            if (wheelRaw instanceof ServerSubLevel wheelSub && !wheelSub.isRemoved()) {
-                RigidBodyHandle wheelHandle = RigidBodyHandle.of(wheelSub);
-                if (wheelHandle != null) {
-                    applyDeltaVelocityAsImpulse(wheelSub, wheelHandle, dvWorld);
+            if (dvWorld == null || dvWorld.lengthSquared() <= 1.0e-18) {
+                continue;
+            }
+
+            applyDeltaVelocityAsImpulse(entry.subLevel(), entry.handle(), dvWorld);
+            for (UUID wheelId : GhostWheelBodies.wheelBodiesOf(entry.subLevel().getUniqueId())) {
+                SubLevel wheelRaw = container.getSubLevel(wheelId);
+                if (wheelRaw instanceof ServerSubLevel wheelSub && !wheelSub.isRemoved()) {
+                    RigidBodyHandle wheelHandle = RigidBodyHandle.of(wheelSub);
+                    if (wheelHandle != null) {
+                        applyDeltaVelocityAsImpulse(wheelSub, wheelHandle, dvWorld);
+                    }
                 }
             }
         }
@@ -1092,46 +1441,285 @@ public final class TrainPhysicsBridge implements CartStateStore {
         }
     }
 
-    private static void applyInitialSpeedSafely(
+    private void recordPhase1aTelemetryRow(
+            ServerSubLevel leadSubLevel,
+            SubstepPlan plan,
+            double speedBps,
+            double appliedTraction,
+            double appliedBrake,
+            double effectiveDecelBps2
+    ) {
+        if (phase1aTelemetryLogger == null) {
+            return;
+        }
+        PhysicsCommand cmd = plan.command();
+        ObservationContext obs = plan.obs();
+        Phase1aTickContext p1a = obs != null ? obs.phase1a() : null;
+
+        long obsTick = obs != null ? obs.obsTick() : (plan.applyTick() - 1L);
+        long cmdGen = cmd != null ? cmd.carriageGeneration() : -1L;
+
+        double tipS = 0.0;
+        double permitEndS = 0.0;
+        int effectiveLoadedChunks = 0;
+        if (obs != null) {
+            tipS = obs.obsTipS();
+            if (obs.hasObsBodyPos()) {
+                Vector3d currPos = leadSubLevel.logicalPose().position();
+                double deltaProj = (currPos.x - obs.obsBodyPos().x) * obs.travelDir().x
+                        + (currPos.y - obs.obsBodyPos().y) * obs.travelDir().y
+                        + (currPos.z - obs.obsBodyPos().z) * obs.travelDir().z;
+                if (Double.isFinite(deltaProj)) {
+                    tipS = obs.obsTipS() + deltaProj;
+                }
+            }
+            permitEndS = obs.permitEndS();
+            effectiveLoadedChunks = obs.effectiveLoadedChunks();
+        }
+
+        if (p1a != null) {
+            double tailS = tipS - p1a.consistLengthBlocks();
+            phase1aTelemetryLogger.recordTick(
+                    obsTick,
+                    p1a.consistCars(),
+                    cmdGen,
+                    p1a.circuitGen(),
+                    p1a.resultGen(),
+                    p1a.resultAgeTicks(),
+                    p1a.resultValid(),
+                    p1a.panto1Feeder(),
+                    p1a.panto1State(),
+                    p1a.panto1Connected(),
+                    p1a.panto2Feeder(),
+                    p1a.panto2State(),
+                    p1a.panto2Connected(),
+                    p1a.breakerMode(),
+                    p1a.tieBreakerClosed(),
+                    p1a.hvEnergizedUnits(),
+                    p1a.controlLinkActive(),
+                    p1a.bridgingDetected(),
+                    p1a.mainThreadWaitNs(),
+                    p1a.solverLatencyTicks(),
+                    p1a.wireVoltageV(),
+                    p1a.drawnCurrentA(),
+                    p1a.maxPantoCurrentA(),
+                    p1a.drawnPowerW(),
+                    speedBps,
+                    tipS,
+                    tailS,
+                    permitEndS,
+                    appliedTraction,
+                    appliedBrake,
+                    effectiveDecelBps2,
+                    effectiveLoadedChunks,
+                    p1a.baselineLoadedChunks(),
+                    p1a.hsrAddedChunks(),
+                    p1a.tier1EffectiveChunks(),
+                    p1a.tier2EffectiveChunks(),
+                    p1a.allCarsTier1Covered(),
+                    p1a.stickyPermitRevoked(),
+                    p1a.ceeSolveMs(),
+                    p1a.tickMs(),
+                    p1a.benchTag()
+            );
+        } else {
+            phase1aTelemetryLogger.recordTick(
+                    obsTick,
+                    1,
+                    cmdGen,
+                    0L,
+                    -1L,
+                    -1,
+                    false,
+                    "NONE",
+                    CeeCircuitBridge.PantoState.DISCONNECTED,
+                    false,
+                    "NONE",
+                    CeeCircuitBridge.PantoState.DISCONNECTED,
+                    false,
+                    HvBusCoupler.BreakerMode.AUTO,
+                    true,
+                    0,
+                    true,
+                    false,
+                    0L,
+                    -1,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    speedBps,
+                    tipS,
+                    tipS,
+                    permitEndS,
+                    appliedTraction,
+                    appliedBrake,
+                    effectiveDecelBps2,
+                    effectiveLoadedChunks,
+                    0,
+                    0,
+                    0,
+                    0,
+                    true,
+                    0,
+                    0.0,
+                    0.0,
+                    "none"
+            );
+        }
+    }
+
+    private static void applyConsistInitialSpeedSafely(
             ServerSubLevelContainer container,
-            SableTrain train,
-            ServerSubLevel subLevel,
+            List<CarPhysicsEntry> members,
+            CarPhysicsEntry lead,
             double targetSpeedBps,
             @Nullable ObservationContext obs
     ) {
-        RigidBodyHandle handle = RigidBodyHandle.of(subLevel);
-        if (handle == null) {
+        Vector3d refDir = resolveReferenceTravelDir(lead, obs);
+        if (refDir == null || refDir.lengthSquared() < 1.0e-9) {
             return;
         }
-        Vector3d tangent = SableTrainDriver.railTangent(train.car());
-        if (tangent == null || tangent.lengthSquared() < 1.0e-9) {
+        for (CarPhysicsEntry entry : members) {
+            if (entry.handle() == null) {
+                continue;
+            }
+            Vector3d carAxis = resolveAlignedCarAxis(entry.train(), refDir, new Vector3d());
+            if (carAxis == null || carAxis.lengthSquared() < 1.0e-9) {
+                continue;
+            }
+            Vector3d currentVel = entry.handle().getLinearVelocity(new Vector3d());
+            Vector3d railVel = entry.train().car() != null
+                    ? SableTrainDriver.railVelocityUnder(entry.subLevel(), entry.train().car())
+                    : new Vector3d();
+            double currentAlong = new Vector3d(currentVel).sub(railVel).dot(carAxis);
+            Vector3d deltaVel = new Vector3d(carAxis).mul(targetSpeedBps - currentAlong);
+
+            entry.handle().addLinearAndAngularVelocity(deltaVel, new Vector3d());
+            for (UUID wheelId : GhostWheelBodies.wheelBodiesOf(entry.subLevel().getUniqueId())) {
+                SubLevel wheelRaw = container.getSubLevel(wheelId);
+                if (wheelRaw instanceof ServerSubLevel wheelSub && !wheelSub.isRemoved()) {
+                    RigidBodyHandle wheelHandle = RigidBodyHandle.of(wheelSub);
+                    if (wheelHandle != null) {
+                        Vector3d wVel = wheelHandle.getLinearVelocity(new Vector3d());
+                        double wAlong = new Vector3d(wVel).sub(railVel).dot(carAxis);
+                        Vector3d wDelta = new Vector3d(carAxis).mul(targetSpeedBps - wAlong);
+                        wheelHandle.addLinearAndAngularVelocity(wDelta, new Vector3d());
+                    }
+                }
+            }
+            double tanSign = computeTangentSignAlongDir(entry.train(), carAxis, null);
+            entry.train().setSpeed((targetSpeedBps * tanSign) / 20.0);
+        }
+    }
+
+    @Nullable
+    private static Vector3d resolveReferenceTravelDir(CarPhysicsEntry lead, @Nullable ObservationContext obs) {
+        if (obs != null && obs.travelDir() != null && obs.travelDir().lengthSquared() > 1.0e-9) {
+            return new Vector3d(obs.travelDir()).normalize();
+        }
+        if (lead.train().car() != null) {
+            Vector3d tan = SableTrainDriver.railTangent(lead.train().car());
+            if (tan != null && tan.lengthSquared() > 1.0e-9) {
+                int sign = obs != null ? obs.travelSign() : 1;
+                return tan.normalize().mul(sign >= 0 ? 1.0 : -1.0);
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    private static Vector3d resolveAlignedCarAxis(
+            SableTrain train,
+            @Nullable Vector3d refTravelDir,
+            Vector3d relVel
+    ) {
+        if (!train.isDerailed() && !train.isTrackless() && train.car() != null) {
+            Vector3d tangent = SableTrainDriver.railTangent(train.car());
+            if (tangent != null && tangent.lengthSquared() > 1.0e-9) {
+                tangent.normalize();
+                if (refTravelDir != null && refTravelDir.lengthSquared() > 1.0e-9 && tangent.dot(refTravelDir) < 0.0) {
+                    tangent.negate();
+                }
+                return tangent;
+            }
+        }
+        if (refTravelDir != null && refTravelDir.lengthSquared() > 1.0e-9) {
+            return new Vector3d(refTravelDir).normalize();
+        }
+        if (relVel.lengthSquared() > 1.0e-12) {
+            return new Vector3d(relVel).normalize();
+        }
+        return null;
+    }
+
+    private static double computeTangentSignAlongDir(
+            SableTrain train,
+            @Nullable Vector3d dir,
+            @Nullable ObservationContext obs
+    ) {
+        if (dir != null && dir.lengthSquared() > 1.0e-9 && train.car() != null) {
+            Vector3d rawTan = SableTrainDriver.railTangent(train.car());
+            if (rawTan != null && rawTan.lengthSquared() > 1.0e-9) {
+                return rawTan.dot(dir) >= 0.0 ? 1.0 : -1.0;
+            }
+        }
+        return obs != null && obs.travelSign() < 0 ? -1.0 : 1.0;
+    }
+
+    private void verifyConsistFingerprintsInPhysicsBoundary(
+            UUID consistId,
+            List<CarPhysicsEntry> members,
+            TrainSlot slot
+    ) {
+        if (slot.carFingerprints.isEmpty()) {
+            if (members.size() == 1) {
+                CarPhysicsEntry single = members.get(0);
+                verifyFingerprintInPhysicsBoundary(single.train(), single.subLevel(), slot);
+            } else {
+                for (CarPhysicsEntry entry : members) {
+                    UUID subId = entry.train().car() != null ? entry.train().car().subLevelId() : null;
+                    slot.carFingerprints.put(
+                            entry.train().id(),
+                            new StructuralFingerprint(entry.train().id(), entry.train().level().dimension(), subId, entry.subLevel().getRuntimeId())
+                    );
+                }
+            }
             return;
         }
-        tangent.normalize();
-        int sign = obs != null ? obs.travelSign() : 1;
-        double signedTargetBps = targetSpeedBps * sign;
 
-        Vector3d currentVel = handle.getLinearVelocity(new Vector3d());
-        Vector3d railVel = SableTrainDriver.railVelocityUnder(subLevel, train.car());
-        double currentAlong = new Vector3d(currentVel).sub(railVel).dot(tangent);
-        Vector3d deltaVel = new Vector3d(tangent).mul(signedTargetBps - currentAlong);
-
-        handle.addLinearAndAngularVelocity(deltaVel, new Vector3d());
-        // Match linear velocity on all attached GhostWheelBodies so hinge constraints do not absorb launch momentum
-        for (UUID wheelId : GhostWheelBodies.wheelBodiesOf(subLevel.getUniqueId())) {
-            SubLevel wheelRaw = container.getSubLevel(wheelId);
-            if (wheelRaw instanceof ServerSubLevel wheelSub && !wheelSub.isRemoved()) {
-                RigidBodyHandle wheelHandle = RigidBodyHandle.of(wheelSub);
-                if (wheelHandle != null) {
-                    Vector3d wVel = wheelHandle.getLinearVelocity(new Vector3d());
-                    double wAlong = new Vector3d(wVel).sub(railVel).dot(tangent);
-                    Vector3d wDelta = new Vector3d(tangent).mul(signedTargetBps - wAlong);
-                    wheelHandle.addLinearAndAngularVelocity(wDelta, new Vector3d());
+        boolean changed = members.size() != slot.carFingerprints.size();
+        if (!changed) {
+            for (CarPhysicsEntry entry : members) {
+                UUID subId = entry.train().car() != null ? entry.train().car().subLevelId() : null;
+                StructuralFingerprint curr = new StructuralFingerprint(
+                        entry.train().id(),
+                        entry.train().level().dimension(),
+                        subId,
+                        entry.subLevel().getRuntimeId()
+                );
+                StructuralFingerprint prev = slot.carFingerprints.get(entry.train().id());
+                if (prev == null || !prev.equals(curr)) {
+                    changed = true;
+                    break;
                 }
             }
         }
-        // Synchronize SableTrain#speed (blocks/tick) so Loconautics READBACK_CAP does not oppose the launch
-        train.setSpeed(signedTargetBps / 20.0);
+
+        if (changed) {
+            slot.carFingerprints.clear();
+            for (CarPhysicsEntry entry : members) {
+                UUID subId = entry.train().car() != null ? entry.train().car().subLevelId() : null;
+                slot.carFingerprints.put(
+                        entry.train().id(),
+                        new StructuralFingerprint(entry.train().id(), entry.train().level().dimension(), subId, entry.subLevel().getRuntimeId())
+                );
+            }
+            slot.liveGeneration++;
+            slot.generationReestablishRequired = true;
+            slot.genMismatchObservedSinceBump = false;
+            envelopeController.latchGenerationLockout(consistId);
+        }
     }
 
     private static CommandStatus classifyCommand(

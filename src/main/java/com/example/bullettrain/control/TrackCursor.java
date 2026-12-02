@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import javax.annotation.Nullable;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
@@ -49,8 +50,12 @@ public final class TrackCursor {
     private double bogeyCumulativeS;
     private double noseOverhang;
     private double tipS;
+    private double tailS;
     private int lastTravelSign = 1;
     private final Vector3d travelDir = new Vector3d(1.0, 0.0, 0.0);
+    private boolean hasExplicitTravelDir;
+    @Nullable
+    private UUID trackedLeadTrainId;
     private final Vector3d obsBodyPos = new Vector3d();
     private boolean hasObsBodyPos;
     private final BoundingBox3d lastOccupiedWorldBox = new BoundingBox3d();
@@ -103,6 +108,10 @@ public final class TrackCursor {
         return tipS;
     }
 
+    public double tailS() {
+        return tailS;
+    }
+
     public double noseOverhang() {
         return noseOverhang;
     }
@@ -113,11 +122,25 @@ public final class TrackCursor {
 
     public int flipTravelSign() {
         this.lastTravelSign = -this.lastTravelSign;
+        if (this.travelDir.lengthSquared() > 1.0e-9) {
+            this.travelDir.negate();
+        }
+        this.hasExplicitTravelDir = true;
         return this.lastTravelSign;
     }
 
     public void setTravelSign(int sign) {
-        this.lastTravelSign = sign >= 0 ? 1 : -1;
+        int nextSign = sign >= 0 ? 1 : -1;
+        if (nextSign != this.lastTravelSign && this.travelDir.lengthSquared() > 1.0e-9) {
+            this.travelDir.negate();
+        }
+        this.lastTravelSign = nextSign;
+        this.hasExplicitTravelDir = true;
+    }
+
+    @Nullable
+    public UUID trackedLeadTrainId() {
+        return trackedLeadTrainId;
     }
 
     public Vector3d travelDirCopy() {
@@ -150,7 +173,223 @@ public final class TrackCursor {
         double shift = this.tipS;
         this.bogeyCumulativeS -= shift;
         this.tipS = 0.0;
+        this.tailS -= shift;
         return shift;
+    }
+
+    /**
+     * Multi-car consist cursor update (Phase 1 Stage 1A). Tracks the front nose of {@link TrainConsistSnapshot#leadCar()}
+     * and computes {@link #tailS()} across the full coupled consist length. If ANY car in the consist is derailed or
+     * trackless, marks the cursor derailed without re-projecting onto rails.
+     */
+    public void updateConsist(
+            TrainConsistSnapshot consist,
+            Vector3d consistRelVelWorld,
+            double rawLeadDriverTargetBps,
+            boolean allowStandstillDirectionSwitch
+    ) {
+        if (!consist.isMultiCar()) {
+            TrainConsistSnapshot.CarSnapshot single = consist.leadCar();
+            double signedSpeed = 0.0;
+            if (single.train().car() != null) {
+                Vector3d tan = SableTrainDriver.railTangent(single.train().car());
+                if (tan != null && tan.lengthSquared() > 1.0e-9) {
+                    signedSpeed = consistRelVelWorld.dot(tan.normalize());
+                } else {
+                    signedSpeed = consistRelVelWorld.length();
+                }
+            }
+            update(single.train(), single.subLevel(), signedSpeed, rawLeadDriverTargetBps, allowStandstillDirectionSwitch);
+            this.trackedLeadTrainId = single.trainId();
+            this.tailS = this.tipS - consist.consistLengthBlocks();
+            return;
+        }
+
+        this.traversedEdgesSinceLastTick = List.of();
+        TrainConsistSnapshot.CarSnapshot lead = consist.leadCar();
+        TrainConsistSnapshot.CarSnapshot tail = consist.tailCar();
+        SableTrain leadTrain = lead.train();
+        ServerSubLevel leadSub = lead.subLevel();
+        ResourceKey<Level> currentDim = consist.dimension();
+
+        if (leadSub != null && !leadSub.isRemoved()) {
+            this.lastOccupiedWorldBox.set(leadSub.boundingBox());
+            this.hasOccupiedWorldBox = true;
+            this.obsBodyPos.set(leadSub.logicalPose().position());
+            this.hasObsBodyPos = true;
+        }
+
+        // Guardrail: if ANY car in the consist is derailed/trackless, NEVER re-project onto rails.
+        if (consist.anyDerailed()) {
+            this.derailed = true;
+            if (this.dimension == null) {
+                this.dimension = currentDim;
+            }
+            return;
+        }
+
+        SableTrain.Car car = leadTrain.car();
+        if (car == null) {
+            this.derailed = true;
+            return;
+        }
+        RailCarriage carriage = car.carriage();
+        if (carriage == null || !carriage.edgesValid()) {
+            this.derailed = true;
+            return;
+        }
+        TrackGraph currentGraph = carriage.graph();
+        if (currentGraph == null) {
+            this.derailed = true;
+            return;
+        }
+
+        double speedMagBps = consistRelVelWorld.length();
+        boolean isStopped = speedMagBps <= Phase0aConfig.stopSpeedThresholdBps();
+        Vector3d railTan = SableTrainDriver.railTangent(car);
+        if (railTan != null && railTan.lengthSquared() > 1.0e-9) {
+            railTan.normalize();
+            if (!isStopped) {
+                double velAlongTan = consistRelVelWorld.dot(railTan);
+                if (Math.abs(velAlongTan) > Phase0aConfig.stopSpeedThresholdBps() * 0.5) {
+                    this.lastTravelSign = velAlongTan > 0.0 ? 1 : -1;
+                }
+            } else if (allowStandstillDirectionSwitch && Math.abs(rawLeadDriverTargetBps) > 0.05) {
+                this.lastTravelSign = rawLeadDriverTargetBps > 0.0 ? 1 : -1;
+            } else if (this.initialized || this.hasExplicitTravelDir) {
+                // Preserve world-space travelDir seamlessly across lead-car swaps
+                this.lastTravelSign = railTan.dot(this.travelDir) >= 0.0 ? 1 : -1;
+            } else if (leadSub != null && tail.subLevel() != null) {
+                // First initialization: orient travelDir from tail -> lead car
+                Vector3d tailToLead = new Vector3d(leadSub.logicalPose().position())
+                        .sub(tail.subLevel().logicalPose().position());
+                if (tailToLead.lengthSquared() > 1.0e-4) {
+                    this.lastTravelSign = tailToLead.dot(railTan) >= 0.0 ? 1 : -1;
+                }
+            }
+            this.travelDir.set(railTan).mul(this.lastTravelSign);
+        }
+
+        TravellingPoint leading = carriage.leading();
+        TravellingPoint trailing = carriage.trailing();
+
+        // Standstill dead-end buffer check: probe ahead of leadCar vs opposite direction ahead of tailCar
+        if (isStopped && allowStandstillDirectionSwitch && Math.abs(rawLeadDriverTargetBps) <= 0.05
+                && railTan != null && railTan.lengthSquared() > 1.0e-9) {
+            double margin = Phase0aConfig.marginM();
+            double probeLimit = margin + 32.0;
+            double fwdPhysical = measurePhysicalTrackAhead(currentGraph, leading, trailing, this.travelDir, probeLimit);
+            if (fwdPhysical < margin + 1.0) {
+                Vector3d oppDir = new Vector3d(this.travelDir).negate();
+                double oppPhysical = 0.0;
+                if (tail.train().car() != null && tail.train().car().carriage() != null
+                        && tail.train().car().carriage().edgesValid()
+                        && tail.train().car().carriage().graph() != null) {
+                    RailCarriage tailCarriage = tail.train().car().carriage();
+                    oppPhysical = measurePhysicalTrackAhead(
+                            tailCarriage.graph(),
+                            tailCarriage.leading(),
+                            tailCarriage.trailing(),
+                            oppDir,
+                            probeLimit
+                    );
+                }
+                if (oppPhysical > margin + 8.0 && oppPhysical > fwdPhysical + 8.0) {
+                    this.lastTravelSign = -this.lastTravelSign;
+                    this.travelDir.set(oppDir);
+                    this.hasExplicitTravelDir = true;
+                }
+            }
+        }
+
+        boolean leadChanged = this.trackedLeadTrainId != null && !this.trackedLeadTrainId.equals(lead.trainId());
+        this.trackedLeadTrainId = lead.trainId();
+
+        TravellingPoint frontPoint = selectFrontPoint(currentGraph, leading, trailing, this.travelDir);
+        if (frontPoint == null || frontPoint.edge == null || frontPoint.node1 == null || frontPoint.node2 == null) {
+            this.derailed = true;
+            return;
+        }
+
+        DirectedTrackEdge prevEdge = this.directedEdge;
+        double prevS = this.s;
+        ResourceKey<Level> prevDim = this.dimension;
+
+        TrackEdge rawEdge = frontPoint.edge;
+        double edgeLen = rawEdge.getLength();
+        double rawPos = Math.max(0.0, Math.min(edgeLen, frontPoint.position));
+
+        DirectedTrackEdge currentEdge;
+        double currentS;
+
+        Vec3 rawDir = rawEdge.getDirection(true);
+        double align = rawDir.x * this.travelDir.x + rawDir.y * this.travelDir.y + rawDir.z * this.travelDir.z;
+        if (align >= 0.0) {
+            currentEdge = new DirectedTrackEdge(rawEdge);
+            currentS = rawPos;
+        } else {
+            TrackEdge reverseEdge = findReverseEdge(currentGraph, rawEdge);
+            if (reverseEdge != null) {
+                currentEdge = new DirectedTrackEdge(reverseEdge);
+                currentS = Math.max(0.0, Math.min(reverseEdge.getLength(), reverseEdge.getLength() - rawPos));
+            } else {
+                currentEdge = new DirectedTrackEdge(rawEdge);
+                currentS = rawPos;
+            }
+        }
+
+        this.derailed = false;
+        this.dimension = currentDim;
+        this.graph = currentGraph;
+        this.graphRevision = currentGraph.getChecksum();
+
+        if (leadSub != null && !leadSub.isRemoved()) {
+            Vec3 frontWorldPos = frontPoint.getPosition(currentGraph);
+            double computedOverhang = computeNoseOverhang(leadSub.boundingBox(), frontWorldPos, this.travelDir);
+            if (!this.initialized || leadChanged) {
+                this.noseOverhang = computedOverhang;
+            } else {
+                this.noseOverhang = Math.max(this.noseOverhang, computedOverhang);
+            }
+        }
+
+        if (!this.initialized || leadChanged || prevEdge == null || !currentDim.equals(prevDim)) {
+            this.bogeyCumulativeS = 0.0;
+            this.traversedEdgesSinceLastTick = List.of();
+            this.initialized = true;
+        } else if (prevEdge.equals(currentEdge)) {
+            double delta = currentS - prevS;
+            this.bogeyCumulativeS += delta;
+            this.traversedEdgesSinceLastTick = List.of();
+        } else {
+            EdgeTraversalResult forwardMatch = traceForwardEdges(currentGraph, prevEdge, prevS, currentEdge, currentS);
+            if (forwardMatch != null) {
+                this.bogeyCumulativeS += forwardMatch.deltaS;
+                this.traversedEdgesSinceLastTick = Collections.unmodifiableList(forwardMatch.traversedEdges);
+            } else {
+                Vec3 prevPos = prevEdge.positionAtDistance(currentGraph, prevS);
+                Vec3 currPos = currentEdge.positionAtDistance(currentGraph, currentS);
+                double approxDelta = (currPos.x - prevPos.x) * this.travelDir.x
+                        + (currPos.y - prevPos.y) * this.travelDir.y
+                        + (currPos.z - prevPos.z) * this.travelDir.z;
+                this.bogeyCumulativeS += approxDelta;
+                this.traversedEdgesSinceLastTick = List.of(currentEdge);
+            }
+        }
+
+        this.directedEdge = currentEdge;
+        this.s = currentS;
+        this.tipS = this.bogeyCumulativeS + this.noseOverhang;
+        this.tailS = this.tipS - consist.consistLengthBlocks();
+
+        if (this.noseOverhang > 1.0e-6) {
+            TrackPosition nosePos = advanceAlongGraph(currentGraph, currentEdge, currentS, this.noseOverhang);
+            this.noseEdge = nosePos.edge();
+            this.noseS = nosePos.s();
+        } else {
+            this.noseEdge = currentEdge;
+            this.noseS = currentS;
+        }
     }
 
     /**

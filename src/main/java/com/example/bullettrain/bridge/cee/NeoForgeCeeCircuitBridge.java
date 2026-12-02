@@ -2,6 +2,9 @@ package com.example.bullettrain.bridge.cee;
 
 import com.example.bullettrain.CreateBulletTrain;
 import com.example.bullettrain.config.Phase0bConfig;
+import com.example.bullettrain.config.Phase1Config;
+import com.example.bullettrain.control.TrainConsistSnapshot;
+import com.example.bullettrain.rollingstock.HvBusCoupler;
 import com.george_vi.electroenergetics.events.AddToElectricGraphEvent;
 import com.george_vi.electroenergetics.events.FinishElectricSimulationEvent;
 import com.george_vi.electroenergetics.foundation.nodes.AttachedNode;
@@ -17,6 +20,8 @@ import com.lycoris.loconautics.trainphysics.SableTrain;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -32,36 +37,59 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.common.NeoForge;
 
 /**
  * Production NeoForge event-driven {@link CeeCircuitBridge} for CEE 1.1.4 (ZERO Mixins, ZERO main-thread blocking).
  *
- * <p>Lifecycle alignment with CEE's {@link SimulationTicker}:
- * <ol>
- *   <li>Tick {@code T} {@code LevelTickEvent.Post}: Step 1.5 invalidation -> Phase 4A non-blocking read
- *       -> Phase 4B enqueue {@link CircuitIntent} with {@code circuitGen = G}.</li>
- *   <li>Tick {@code T+1} {@code tickServer} HEAD ({@link AddToElectricGraphEvent}): inject virtual
- *       {@link AttachedNode}s, grounding ({@code 1.0 / R_ground} Siemens), tap, and load resistor or
- *       Norton reverse-feed source into {@link CircuitBuilder}.</li>
- *   <li>Tick {@code T+1} {@code tickServer} TAIL ({@link FinishElectricSimulationEvent}): verify Break deletion,
- *       extract voltages/currents from {@link SimulationResults}, and publish immutable {@link SolvedCircuitSnapshot}
- *       into {@link AtomicReference}.</li>
- *   <li>Tick {@code T+2} {@code LevelTickEvent.Post}: Phase 4A reads snapshot in {@code O(100 ns)} with
- *       {@code resultAgeTicks = 1}.</li>
- * </ol>
+ * <p>Supports BOTH Phase 0B single-car trains and Phase 1 Stage 1A 6-car EMUs with:
+ * <ul>
+ *   <li>Per-car virtual {@link AttachedNode} bus &amp; grounding bogeys ({@code 1.0 / R_ground} Siemens)</li>
+ *   <li>Virtual {@code 0.02 Ohm} {@link HvBusCoupler} connections between adjacent cars, with HV breaker state
+ *       strictly independent of {@code controlLinkActive}</li>
+ *   <li>2-pantograph (e.g., Cars 2 &amp; 5) independent 3D sweep sensing with:
+ *     <ul>
+ *       <li>{@link HvBusCoupler.BreakerMode#AUTO}: automatic inter-unit tie breaker opening upon cross-feeder
+ *           straddling so Unit A and Unit B perform independent 2-stage {@code SWITCHING_BREAK} BBM</li>
+ *       <li>{@link HvBusCoupler.BreakerMode#CLOSE}: conducting-bus-group 2-stage {@code SWITCHING_BREAK} fallback
+ *           (disconnecting all pantographs in the closed bus group before making the new feeder)</li>
+ *       <li>{@link HvBusCoupler.BreakerMode#OPEN}: HV bus isolation ({@code hvEnergizedUnits = 0}) while keeping
+ *           {@code controlLinkActive = true}</li>
+ *     </ul>
+ *   </li>
+ *   <li>Defense-in-depth BFS multi-feeder bridging assertion over every conducting bus component inside
+ *       {@link AddToElectricGraphEvent}</li>
+ * </ul>
  */
 public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
+
+    private static final String OWNER_GND = FeederTopologyIndex.VIRTUAL_NODE_OWNER_PREFIX + "gnd";
+    private static final String OWNER_BUS = FeederTopologyIndex.VIRTUAL_NODE_OWNER_PREFIX + "bus";
+
+    private record PantoIntent(
+            int pantoIndex,
+            int canonicalCarIdx,
+            UUID carTrainId,
+            boolean connect,
+            boolean isBreakStage,
+            String feederId,
+            @Nullable InWorldNodeConnection span,
+            float spanT
+    ) {
+    }
 
     private record CircuitIntent(
             ResourceKey<Level> dimension,
             long circuitGen,
             long enqueuedTick,
-            boolean connectPantograph,
-            boolean isBreakStage,
-            String feederId,
-            @Nullable InWorldNodeConnection span,
-            float spanT,
+            int carCount,
+            int busTieCouplerIndex,
+            boolean[] carRailed,
+            boolean[] couplerClosed,
+            boolean tieBreakerClosed,
+            boolean anyBreakStage,
+            List<PantoIntent> pantoIntents,
             double loadResistanceOhm,
             double regenInjectedW,
             double regenCurrentA,
@@ -70,13 +98,27 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
     ) {
     }
 
+    private record PantoInjection(
+            int pantoIndex,
+            int canonicalCarIdx,
+            boolean connected,
+            boolean isBreakStage,
+            String feederId
+    ) {
+    }
+
     private record ActiveInjection(
             long circuitGen,
             long enqueuedTick,
             long injectedTick,
-            boolean connected,
-            boolean isBreakStage,
-            String feederId,
+            int carCount,
+            int busTieCouplerIndex,
+            boolean tieBreakerClosed,
+            boolean anyConnected,
+            boolean anyBreakStage,
+            List<PantoInjection> pantoInjections,
+            boolean[] couplerClosed,
+            String primaryFeederId,
             boolean bridgingDetectedAtInject,
             double regenInjectedW
     ) {
@@ -85,37 +127,56 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
     private record DelayedSnapshot(long releaseTick, SolvedCircuitSnapshot snapshot) {
     }
 
-    private static final class TrainCircuitSlot {
-        final UUID trainId;
-        final AttachedNode groundNode;
-        final AttachedNode busNode;
+    private record CarBusNodes(AttachedNode groundNode, AttachedNode busNode) {
+    }
+
+    private static final class PantoSlot {
+        final int canonicalCarIdx;
+        final UUID carTrainId;
         final CatenaryTapStrategy.TrainTapState tapState = new CatenaryTapStrategy.TrainTapState();
+
+        PantoState state = PantoState.DISCONNECTED;
+        String activeFeederId = FeederTopologyIndex.FEEDER_NONE;
+        @Nullable
+        InWorldNodeConnection activeSpan;
+        float activeSpanT = 0.5f;
+
+        long breakRequestedGen = -1L;
+        volatile long verifiedBreakGen = -1L;
+        int connectingTicks;
+
+        PantoSlot(int canonicalCarIdx, UUID carTrainId) {
+            this.canonicalCarIdx = canonicalCarIdx;
+            this.carTrainId = carTrainId;
+        }
+    }
+
+    private static final class TrainCircuitSlot {
+        final UUID consistId;
         final AtomicReference<CircuitIntent> pendingIntent = new AtomicReference<>();
         final AtomicReference<SolvedCircuitSnapshot> publishedSnapshot = new AtomicReference<>();
         final Deque<DelayedSnapshot> delayQueue = new ArrayDeque<>();
 
         @Nullable
         ResourceKey<Level> dimension;
+        @Nullable
+        String topologyFingerprint;
+
+        CarBusNodes[] carNodes;
+        HvBusCoupler[] couplers;
+        List<PantoSlot> pantoSlots;
+        int busTieCouplerIndex = -1;
+
+        HvBusCoupler.BreakerMode breakerMode = HvBusCoupler.BreakerMode.AUTO;
+        boolean breakerModeChanged;
+        boolean tieBreakerClosed = true;
+        long tieOpenRequestedGen = -1L;
+        volatile long verifiedTieOpenGen = -1L;
+
         long circuitGen = 1L;
-        PantoState pantoState = PantoState.DISCONNECTED;
-        String activeFeederId = FeederTopologyIndex.FEEDER_NONE;
-        @Nullable
-        InWorldNodeConnection activeSpan;
-        float activeSpanT = 0.5f;
-
-        // 2-stage Break-Before-Make tracking
-        String pendingFeederId = FeederTopologyIndex.FEEDER_NONE;
-        @Nullable
-        InWorldNodeConnection pendingSpan;
-        float pendingSpanT = 0.5f;
-        long breakRequestedGen = -1L;
-        volatile long verifiedBreakGen = -1L;
-
-        // Runtime bridging flag and recent energization memory
         boolean lastBridgingDetected;
         boolean everEnergized;
         long lastEnergizedTick = Long.MIN_VALUE;
-        int connectingTicks;
 
         // Fault injection counters
         int forceDisconnectRemainingTicks;
@@ -127,10 +188,11 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
         @Nullable
         ActiveInjection activeInjection;
 
-        TrainCircuitSlot(UUID trainId, int baseNodeId) {
-            this.trainId = trainId;
-            this.groundNode = new AttachedNode(baseNodeId, FeederTopologyIndex.VIRTUAL_NODE_OWNER_PREFIX + "gnd");
-            this.busNode = new AttachedNode(baseNodeId + 1, FeederTopologyIndex.VIRTUAL_NODE_OWNER_PREFIX + "bus");
+        TrainCircuitSlot(UUID consistId, AttachedNode gnd0, AttachedNode bus0) {
+            this.consistId = consistId;
+            this.carNodes = new CarBusNodes[]{new CarBusNodes(gnd0, bus0)};
+            this.couplers = new HvBusCoupler[0];
+            this.pantoSlots = new ArrayList<>(List.of(new PantoSlot(0, consistId)));
         }
     }
 
@@ -153,7 +215,7 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
         NeoForge.EVENT_BUS.addListener(this::onAddToElectricGraph);
         NeoForge.EVENT_BUS.addListener(this::onFinishElectricSimulation);
         registered = true;
-        CreateBulletTrain.LOGGER.info("[Phase0B] Registered NeoForgeCeeCircuitBridge (AddToElectricGraphEvent + FinishElectricSimulationEvent)");
+        CreateBulletTrain.LOGGER.info("[Phase0B/1A] Registered NeoForgeCeeCircuitBridge (AddToElectricGraphEvent + FinishElectricSimulationEvent)");
     }
 
     @Override
@@ -161,20 +223,39 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
         if (mode == null || this.tapStrategy.mode() == mode) {
             return;
         }
-        // Clean up any existing wire cuts before switching strategies
         CatenaryTapStrategy old = this.tapStrategy;
         for (TrainCircuitSlot slot : slots.values()) {
-            old.cleanup(slot.tapState);
+            for (PantoSlot panto : slot.pantoSlots) {
+                old.cleanup(panto.tapState);
+            }
         }
         this.tapStrategy = CatenaryTapStrategy.create(mode);
         this.configStrategySynced = true;
-        CreateBulletTrain.LOGGER.info("[Phase0B] Switched catenary tap strategy -> {}", mode.wireName());
+        CreateBulletTrain.LOGGER.info("[Phase0B/1A] Switched catenary tap strategy -> {}", mode.wireName());
     }
 
     @Override
     public CatenaryTapStrategy.Mode getTapStrategyMode() {
         syncStrategyFromConfigIfUnset();
         return this.tapStrategy.mode();
+    }
+
+    @Override
+    public void setBreakerMode(UUID consistId, HvBusCoupler.BreakerMode mode) {
+        if (mode == null) {
+            return;
+        }
+        TrainCircuitSlot slot = getOrCreateSlot(consistId);
+        if (slot.breakerMode != mode) {
+            slot.breakerMode = mode;
+            slot.breakerModeChanged = true;
+        }
+    }
+
+    @Override
+    public HvBusCoupler.BreakerMode getBreakerMode(UUID consistId) {
+        TrainCircuitSlot slot = slots.get(consistId);
+        return slot == null ? HvBusCoupler.BreakerMode.AUTO : slot.breakerMode;
     }
 
     @Override
@@ -215,7 +296,7 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
     }
 
     // -------------------------------------------------------------------------
-    // Step 1.5: Pantograph Sweep Sensing, Immediate Invalidation, 2-Stage BBM
+    // Step 1.5 (Single-Car Backward-Compatible Path)
     // -------------------------------------------------------------------------
 
     @Override
@@ -226,25 +307,64 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             boolean isRailed,
             long obsTick
     ) {
-        syncStrategyFromConfigIfUnset();
         UUID trainId = train.id();
-        TrainCircuitSlot slot = getOrCreateSlot(trainId);
+        UUID subId = train.car() != null ? train.car().subLevelId() : trainId;
+        int runtimeId = subLevel != null ? subLevel.getRuntimeId() : -1;
+        TrainConsistSnapshot.CarSnapshot car = new TrainConsistSnapshot.CarSnapshot(
+                0,
+                0,
+                trainId,
+                subId,
+                runtimeId,
+                train,
+                subLevel,
+                1.0,
+                isRailed,
+                true,
+                subLevel != null ? subLevel.boundingBox() : null,
+                List.of()
+        );
+        TrainConsistSnapshot singleConsist = new TrainConsistSnapshot(
+                trainId,
+                level.dimension(),
+                List.of(car),
+                List.of(car),
+                1.0,
+                0.0,
+                !isRailed,
+                isRailed,
+                true,
+                car.worldBox() != null ? List.of(car.worldBox()) : List.of(),
+                List.of(0),
+                -1,
+                level.dimension().location() + "|" + trainId + ":" + subId + ":" + runtimeId
+        );
+        return step15ObserveConsist(level, singleConsist, obsTick).primaryStep15();
+    }
+
+    // -------------------------------------------------------------------------
+    // Step 1.5 (Unified Multi-Car Consist: 2-Pantograph + HvBusCoupler + 2-Stage BBM)
+    // -------------------------------------------------------------------------
+
+    @Override
+    public ConsistStep15Observation step15ObserveConsist(
+            ServerLevel level,
+            TrainConsistSnapshot consist,
+            long obsTick
+    ) {
+        syncStrategyFromConfigIfUnset();
+        UUID consistId = consist.consistId();
+        TrainCircuitSlot slot = getOrCreateSlot(consistId);
         slot.dimension = level.dimension();
+
+        boolean invalidatedThisTick = ensureConsistCircuitTopology(slot, consist);
+        if (slot.breakerModeChanged) {
+            slot.breakerModeChanged = false;
+            invalidatedThisTick = true;
+        }
 
         InfrastructureSavedData sd = InfrastructureSavedData.load(level);
         FeederTopologyIndex feederIndex = feederIndices.computeIfAbsent(level.dimension(), k -> new FeederTopologyIndex());
-
-        String preferredFeeder = (slot.pantoState == PantoState.ENERGIZED || slot.pantoState == PantoState.CONNECTING)
-                ? slot.activeFeederId
-                : null;
-        SweepPantographSensor.ContactSample rawSample = sweepSensor.sense(
-                train,
-                subLevel,
-                sd,
-                feederIndex,
-                preferredFeeder,
-                isRailed
-        );
 
         boolean forceDisconnect = false;
         if (slot.forceDisconnectRemainingTicks > 0) {
@@ -252,116 +372,556 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             slot.forceDisconnectRemainingTicks--;
         }
 
-        boolean effectiveContact = isRailed && !forceDisconnect && rawSample.hasContact() && rawSample.span() != null;
-        boolean invalidatedThisTick = false;
+        int pantoCount = slot.pantoSlots.size();
+        boolean[] rawContact = new boolean[pantoCount];
+        String[] rawFeeder = new String[pantoCount];
+        InWorldNodeConnection[] rawSpan = new InWorldNodeConnection[pantoCount];
+        float[] rawT = new float[pantoCount];
+        SweepPantographSensor.ContactSample firstSample = null;
 
-        if (!effectiveContact) {
-            // Immediate Step 1.5 invalidation on derailment, wire loss, or force_disconnect
-            if (slot.pantoState != PantoState.DISCONNECTED) {
-                slot.circuitGen++;
-                invalidatedThisTick = true;
-                slot.pantoState = PantoState.DISCONNECTED;
-                slot.activeFeederId = FeederTopologyIndex.FEEDER_NONE;
-                slot.activeSpan = null;
-                slot.pendingFeederId = FeederTopologyIndex.FEEDER_NONE;
-                slot.pendingSpan = null;
-                slot.breakRequestedGen = -1L;
+        List<TrainConsistSnapshot.CarSnapshot> canonicalCars = consist.canonicalCars();
+        for (int i = 0; i < pantoCount; i++) {
+            PantoSlot p = slot.pantoSlots.get(i);
+            TrainConsistSnapshot.CarSnapshot car = canonicalCars.get(p.canonicalCarIdx);
+            String preferredFeeder = (p.state == PantoState.ENERGIZED || p.state == PantoState.CONNECTING)
+                    ? p.activeFeederId
+                    : null;
+            SweepPantographSensor.ContactSample sample = sweepSensor.sense(
+                    car.train(),
+                    car.subLevel(),
+                    sd,
+                    feederIndex,
+                    preferredFeeder,
+                    car.railed()
+            );
+            if (i == 0) {
+                firstSample = sample;
+            }
+            boolean contact = car.railed() && !forceDisconnect && sample.hasContact() && sample.span() != null;
+            rawContact[i] = contact;
+            rawFeeder[i] = contact ? sample.feederId() : FeederTopologyIndex.FEEDER_NONE;
+            rawSpan[i] = contact ? sample.span() : null;
+            rawT[i] = contact ? sample.spanParamT() : 0.5f;
+        }
+
+        int tieIdx = slot.busTieCouplerIndex;
+        boolean controlLinkActive = consist.controlLinkIntact();
+        for (HvBusCoupler coupler : slot.couplers) {
+            coupler.setControlLinkActive(controlLinkActive);
+        }
+
+        boolean topologyOrStateBumped = invalidatedThisTick;
+        boolean tieJustOpened = false;
+
+        if (slot.breakerMode == HvBusCoupler.BreakerMode.OPEN) {
+            // 1A-T2: HV bus isolated -> traction 0 W, controlLinkActive remains true
+            if (slot.tieBreakerClosed) {
+                slot.tieBreakerClosed = false;
+                topologyOrStateBumped = true;
+            }
+            for (HvBusCoupler coupler : slot.couplers) {
+                coupler.setHvBreakerClosed(false);
+            }
+            for (PantoSlot p : slot.pantoSlots) {
+                if (p.state != PantoState.DISCONNECTED) {
+                    p.state = PantoState.DISCONNECTED;
+                    p.activeFeederId = FeederTopologyIndex.FEEDER_NONE;
+                    p.activeSpan = null;
+                    p.breakRequestedGen = -1L;
+                    topologyOrStateBumped = true;
+                }
+            }
+        } else if (slot.breakerMode == HvBusCoupler.BreakerMode.AUTO && tieIdx >= 0 && pantoCount >= 2) {
+            // AUTO mode on multi-car consist with inter-unit tie breaker (Car 3 <-> Car 4)
+            for (int k = 0; k < slot.couplers.length; k++) {
+                if (k != tieIdx) {
+                    slot.couplers[k].setHvBreakerClosed(true);
+                }
+            }
+
+            List<Integer> unit0Pantos = new ArrayList<>();
+            List<Integer> unit1Pantos = new ArrayList<>();
+            Set<String> unit0Feeders = new HashSet<>();
+            Set<String> unit1Feeders = new HashSet<>();
+            boolean anyUnitTransitioning = false;
+
+            for (int i = 0; i < pantoCount; i++) {
+                PantoSlot p = slot.pantoSlots.get(i);
+                boolean isUnit0 = p.canonicalCarIdx <= tieIdx;
+                (isUnit0 ? unit0Pantos : unit1Pantos).add(i);
+                Set<String> uSet = isUnit0 ? unit0Feeders : unit1Feeders;
+                if (rawContact[i] && !FeederTopologyIndex.FEEDER_NONE.equals(rawFeeder[i])) {
+                    uSet.add(rawFeeder[i]);
+                }
+                if ((p.state == PantoState.CONNECTING || p.state == PantoState.ENERGIZED)
+                        && !FeederTopologyIndex.FEEDER_NONE.equals(p.activeFeederId)) {
+                    uSet.add(p.activeFeederId);
+                }
+                if (p.state == PantoState.SWITCHING_BREAK) {
+                    anyUnitTransitioning = true;
+                } else if ((p.state == PantoState.CONNECTING || p.state == PantoState.ENERGIZED)
+                        && rawContact[i]
+                        && !rawFeeder[i].equals(p.activeFeederId)) {
+                    anyUnitTransitioning = true;
+                }
+            }
+
+            boolean crossUnitConflict = hasCrossUnitFeederConflict(unit0Feeders, unit1Feeders);
+            boolean prevTieClosed = slot.tieBreakerClosed;
+
+            if (crossUnitConflict || anyUnitTransitioning) {
+                if (slot.tieBreakerClosed) {
+                    slot.tieBreakerClosed = false;
+                    tieJustOpened = true;
+                    topologyOrStateBumped = true;
+                }
+            } else if (!slot.tieBreakerClosed) {
+                // Safe re-close ONLY when both units are ENERGIZED on the exact same feeder, OR all disconnected
+                boolean allEnergizedSameFeeder = !unit0Feeders.isEmpty()
+                        && unit0Feeders.size() == 1
+                        && unit0Feeders.equals(unit1Feeders)
+                        && allPantosInState(slot.pantoSlots, PantoState.ENERGIZED);
+                boolean allDisconnected = unit0Feeders.isEmpty()
+                        && unit1Feeders.isEmpty()
+                        && allPantosInState(slot.pantoSlots, PantoState.DISCONNECTED);
+                if (allEnergizedSameFeeder || allDisconnected) {
+                    slot.tieBreakerClosed = true;
+                    slot.tieOpenRequestedGen = -1L;
+                    topologyOrStateBumped = true;
+                }
+            }
+
+            slot.couplers[tieIdx].setHvBreakerClosed(slot.tieBreakerClosed);
+
+            if (slot.tieBreakerClosed) {
+                List<Integer> allPantos = new ArrayList<>(pantoCount);
+                for (int i = 0; i < pantoCount; i++) {
+                    allPantos.add(i);
+                }
+                boolean changed = updateConductingBusGroupBbm(
+                        slot, consist, allPantos, rawContact, rawFeeder, rawSpan, rawT, false
+                );
+                topologyOrStateBumped |= changed;
+            } else {
+                // Split into independent Unit 0 and Unit 1 conducting bus groups
+                boolean changed0 = updateConductingBusGroupBbm(
+                        slot, consist, unit0Pantos, rawContact, rawFeeder, rawSpan, rawT, tieJustOpened && prevTieClosed
+                );
+                boolean changed1 = updateConductingBusGroupBbm(
+                        slot, consist, unit1Pantos, rawContact, rawFeeder, rawSpan, rawT, tieJustOpened && prevTieClosed
+                );
+                topologyOrStateBumped |= (changed0 || changed1);
             }
         } else {
-            String detectedFeeder = rawSample.feederId();
-            InWorldNodeConnection detectedSpan = rawSample.span();
-            float detectedT = rawSample.spanParamT();
+            // CLOSE mode OR single-car / single-pantograph consist -> 1 conducting bus group with group-level 2-stage BBM fallback
+            if (!slot.tieBreakerClosed) {
+                slot.tieBreakerClosed = true;
+                slot.tieOpenRequestedGen = -1L;
+                topologyOrStateBumped = true;
+            }
+            for (HvBusCoupler coupler : slot.couplers) {
+                coupler.setHvBreakerClosed(true);
+            }
+            List<Integer> allPantos = new ArrayList<>(pantoCount);
+            for (int i = 0; i < pantoCount; i++) {
+                allPantos.add(i);
+            }
+            boolean changed = updateConductingBusGroupBbm(
+                    slot, consist, allPantos, rawContact, rawFeeder, rawSpan, rawT, false
+            );
+            topologyOrStateBumped |= changed;
+        }
 
-            switch (slot.pantoState) {
-                case DISCONNECTED -> {
-                    slot.circuitGen++;
-                    invalidatedThisTick = true;
-                    slot.pantoState = PantoState.CONNECTING;
-                    slot.activeFeederId = detectedFeeder;
-                    slot.activeSpan = detectedSpan;
-                    slot.activeSpanT = detectedT;
-                }
-                case CONNECTING, ENERGIZED -> {
-                    if (!detectedFeeder.equals(slot.activeFeederId)) {
-                        // 2-Stage Break-Before-Make: NEVER connect F2 in the same tick as F1.
-                        // Immediately invalidate F1, transition to unenergized SWITCHING_BREAK.
-                        slot.circuitGen++;
-                        invalidatedThisTick = true;
-                        slot.pantoState = PantoState.SWITCHING_BREAK;
-                        slot.activeFeederId = FeederTopologyIndex.FEEDER_NONE;
-                        slot.activeSpan = null;
-                        slot.pendingFeederId = detectedFeeder;
-                        slot.pendingSpan = detectedSpan;
-                        slot.pendingSpanT = detectedT;
-                        slot.breakRequestedGen = slot.circuitGen;
-                        slot.verifiedBreakGen = -1L;
-                        CreateBulletTrain.LOGGER.debug(
-                                "[Phase0B] Train {} initiated 2-stage BBM SWITCHING_BREAK -> pending feeder={} (gen={})",
-                                trainId.toString().substring(0, 8),
-                                detectedFeeder,
-                                slot.circuitGen
-                        );
-                    } else {
-                        // Same feeder: Make-Before-Break allowed across consecutive spans without bumping circuitGen
-                        slot.activeSpan = detectedSpan;
-                        slot.activeSpanT = detectedT;
-                    }
-                }
-                case SWITCHING_BREAK -> {
-                    slot.pendingFeederId = detectedFeeder;
-                    slot.pendingSpan = detectedSpan;
-                    slot.pendingSpanT = detectedT;
-                    // Transition to Make (CONNECTING) ONLY after FinishElectricSimulationEvent verified
-                    // that the old cut/bus was completely absent from the solved CircuitBuilder and WireSimulationState.
-                    if (slot.verifiedBreakGen == slot.breakRequestedGen && slot.breakRequestedGen > 0L) {
-                        slot.circuitGen++;
-                        invalidatedThisTick = true;
-                        slot.pantoState = PantoState.CONNECTING;
-                        slot.activeFeederId = detectedFeeder;
-                        slot.activeSpan = detectedSpan;
-                        slot.activeSpanT = detectedT;
-                        slot.pendingFeederId = FeederTopologyIndex.FEEDER_NONE;
-                        slot.pendingSpan = null;
-                        slot.breakRequestedGen = -1L;
-                        CreateBulletTrain.LOGGER.debug(
-                                "[Phase0B] Train {} BBM Break verified -> Make CONNECTING feeder={} (gen={})",
-                                trainId.toString().substring(0, 8),
-                                detectedFeeder,
-                                slot.circuitGen
-                        );
-                    }
+        if (topologyOrStateBumped) {
+            slot.circuitGen++;
+            invalidatedThisTick = true;
+            if (tieJustOpened) {
+                slot.tieOpenRequestedGen = slot.circuitGen;
+                slot.verifiedTieOpenGen = -1L;
+            }
+            for (PantoSlot p : slot.pantoSlots) {
+                if (p.state == PantoState.SWITCHING_BREAK && p.breakRequestedGen < 0L) {
+                    p.breakRequestedGen = slot.circuitGen;
+                    p.verifiedBreakGen = -1L;
                 }
             }
         }
 
-        if (slot.pantoState == PantoState.CONNECTING) {
-            slot.connectingTicks++;
-        } else {
-            slot.connectingTicks = 0;
+        // Build immutable per-pantograph snapshots & aggregate state
+        List<PantoSnapshot> pantoSnaps = new ArrayList<>(pantoCount);
+        boolean anyConnected = false;
+        boolean anyBreak = false;
+        boolean anyConnecting = false;
+        int maxConnectingTicks = 0;
+        boolean unit0Connected = false;
+        boolean unit1Connected = false;
+
+        for (PantoSlot p : slot.pantoSlots) {
+            if (p.state == PantoState.CONNECTING) {
+                p.connectingTicks++;
+                anyConnecting = true;
+                maxConnectingTicks = Math.max(maxConnectingTicks, p.connectingTicks);
+            } else {
+                p.connectingTicks = 0;
+            }
+            if (p.state == PantoState.SWITCHING_BREAK) {
+                anyBreak = true;
+            }
+            boolean connected = (p.state == PantoState.CONNECTING || p.state == PantoState.ENERGIZED)
+                    && p.activeSpan != null;
+            if (connected) {
+                anyConnected = true;
+                if (tieIdx >= 0 && p.canonicalCarIdx > tieIdx) {
+                    unit1Connected = true;
+                } else {
+                    unit0Connected = true;
+                }
+            }
+            pantoSnaps.add(new PantoSnapshot(
+                    p.canonicalCarIdx,
+                    connected ? p.activeFeederId : FeederTopologyIndex.FEEDER_NONE,
+                    p.state,
+                    connected,
+                    connected ? p.activeSpan : null,
+                    p.activeSpanT,
+                    p.connectingTicks
+            ));
         }
 
-        boolean pantoConnectedInCircuit =
-                (slot.pantoState == PantoState.CONNECTING || slot.pantoState == PantoState.ENERGIZED)
-                        && slot.activeSpan != null;
-        String reportedFeeder = pantoConnectedInCircuit ? slot.activeFeederId : FeederTopologyIndex.FEEDER_NONE;
+        int connectedUnits;
+        if (!anyConnected) {
+            connectedUnits = 0;
+        } else if (tieIdx < 0) {
+            connectedUnits = 1;
+        } else if (slot.tieBreakerClosed) {
+            connectedUnits = 2;
+        } else {
+            connectedUnits = (unit0Connected ? 1 : 0) + (unit1Connected ? 1 : 0);
+        }
+
         boolean delayActive = slot.delayRemainingTicks > 0 || !slot.delayQueue.isEmpty();
         boolean wasEnergizedRecently = slot.everEnergized && (obsTick - slot.lastEnergizedTick <= 200L);
 
-        return new Step15Observation(
+        PantoSnapshot primary = pantoSnaps.isEmpty() ? PantoSnapshot.ABSENT : pantoSnaps.get(0);
+        // If Panto 1 is disconnected/breaking but Panto 2 is connected, report primary connected status for Phase 0B compat
+        PantoSnapshot effectivePrimary = primary;
+        if (!primary.connected() && pantoSnaps.size() >= 2 && pantoSnaps.get(1).connected()) {
+            effectivePrimary = pantoSnaps.get(1);
+        }
+
+        Step15Observation primaryStep15 = new Step15Observation(
                 slot.circuitGen,
-                slot.pantoState,
-                pantoConnectedInCircuit,
-                reportedFeeder,
-                slot.activeSpan,
-                slot.activeSpanT,
+                effectivePrimary.state(),
+                anyConnected,
+                effectivePrimary.feederId(),
+                effectivePrimary.activeSpan(),
+                effectivePrimary.activeSpanT(),
                 slot.lastBridgingDetected,
                 forceDisconnect,
                 delayActive,
                 invalidatedThisTick,
                 wasEnergizedRecently,
-                slot.connectingTicks,
-                rawSample
+                maxConnectingTicks,
+                firstSample != null ? firstSample : SweepPantographSensor.ContactSample.disconnected(Vec3.ZERO, 0, 0)
         );
+
+        return new ConsistStep15Observation(
+                slot.circuitGen,
+                slot.breakerMode,
+                slot.tieBreakerClosed,
+                controlLinkActive,
+                Collections.unmodifiableList(pantoSnaps),
+                connectedUnits,
+                anyConnected,
+                anyBreak,
+                anyConnecting,
+                maxConnectingTicks,
+                slot.lastBridgingDetected,
+                forceDisconnect,
+                delayActive,
+                invalidatedThisTick,
+                wasEnergizedRecently,
+                primaryStep15
+        );
+    }
+
+    /**
+     * Unified 2-stage Break-Before-Make state machine for a single electrically conducting HV bus group.
+     * Structurally guarantees zero cross-feeder bridging whether the group has 1 pantograph (AUTO split / 1-car)
+     * or multiple pantographs (CLOSE / indivisible bus group).
+     */
+    private boolean updateConductingBusGroupBbm(
+            TrainCircuitSlot slot,
+            TrainConsistSnapshot consist,
+            List<Integer> groupPantoIndices,
+            boolean[] rawContact,
+            String[] rawFeeder,
+            InWorldNodeConnection[] rawSpan,
+            float[] rawT,
+            boolean requireTieOpenVerificationBeforeMake
+    ) {
+        if (groupPantoIndices.isEmpty()) {
+            return false;
+        }
+
+        String groupActiveFeeder = FeederTopologyIndex.FEEDER_NONE;
+        boolean groupInBreak = false;
+        for (int idx : groupPantoIndices) {
+            PantoSlot p = slot.pantoSlots.get(idx);
+            if (p.state == PantoState.SWITCHING_BREAK) {
+                groupInBreak = true;
+            }
+            if ((p.state == PantoState.CONNECTING || p.state == PantoState.ENERGIZED)
+                    && !FeederTopologyIndex.FEEDER_NONE.equals(p.activeFeederId)) {
+                groupActiveFeeder = p.activeFeederId;
+            }
+        }
+
+        // Resolve target feeder across all pantographs in this conducting bus group.
+        // If >1 distinct feeders are sensed simultaneously (straddling in a closed bus group),
+        // prefer the frontmost pantograph along the active travel direction.
+        String targetFeeder = FeederTopologyIndex.FEEDER_NONE;
+        int bestTravelOrder = Integer.MAX_VALUE;
+        for (int idx : groupPantoIndices) {
+            if (rawContact[idx] && !FeederTopologyIndex.FEEDER_NONE.equals(rawFeeder[idx])) {
+                PantoSlot p = slot.pantoSlots.get(idx);
+                int travelOrder = consist.canonicalCars().get(p.canonicalCarIdx).travelOrderIndex();
+                if (travelOrder < bestTravelOrder) {
+                    bestTravelOrder = travelOrder;
+                    targetFeeder = rawFeeder[idx];
+                }
+            }
+        }
+
+        // Case 1: Group is currently in 2-stage SWITCHING_BREAK -> wait for FinishElectricSimulationEvent verification
+        if (groupInBreak) {
+            boolean allBreaksVerified = true;
+            for (int idx : groupPantoIndices) {
+                PantoSlot p = slot.pantoSlots.get(idx);
+                if (p.state == PantoState.SWITCHING_BREAK) {
+                    if (p.breakRequestedGen <= 0L || p.verifiedBreakGen != p.breakRequestedGen) {
+                        allBreaksVerified = false;
+                        break;
+                    }
+                }
+            }
+            if (allBreaksVerified && slot.tieOpenRequestedGen > 0L && slot.verifiedTieOpenGen != slot.tieOpenRequestedGen) {
+                allBreaksVerified = false;
+            }
+            if (!allBreaksVerified) {
+                return false;
+            }
+            // Break verified in solved graph! Now safe to Make targetFeeder ONLY on matching pantograph(s).
+            if (FeederTopologyIndex.FEEDER_NONE.equals(targetFeeder)) {
+                for (int idx : groupPantoIndices) {
+                    PantoSlot p = slot.pantoSlots.get(idx);
+                    p.state = PantoState.DISCONNECTED;
+                    p.activeFeederId = FeederTopologyIndex.FEEDER_NONE;
+                    p.activeSpan = null;
+                    p.breakRequestedGen = -1L;
+                }
+            } else {
+                for (int idx : groupPantoIndices) {
+                    PantoSlot p = slot.pantoSlots.get(idx);
+                    p.breakRequestedGen = -1L;
+                    if (rawContact[idx] && targetFeeder.equals(rawFeeder[idx])) {
+                        p.state = PantoState.CONNECTING;
+                        p.activeFeederId = targetFeeder;
+                        p.activeSpan = rawSpan[idx];
+                        p.activeSpanT = rawT[idx];
+                    } else {
+                        // Any rear pantograph still straddling an old feeder stays strictly DISCONNECTED
+                        p.state = PantoState.DISCONNECTED;
+                        p.activeFeederId = FeederTopologyIndex.FEEDER_NONE;
+                        p.activeSpan = null;
+                    }
+                }
+            }
+            return true;
+        }
+
+        // Case 2: No pantograph in this group touches any catenary wire
+        if (FeederTopologyIndex.FEEDER_NONE.equals(targetFeeder)) {
+            boolean changed = false;
+            for (int idx : groupPantoIndices) {
+                PantoSlot p = slot.pantoSlots.get(idx);
+                if (p.state != PantoState.DISCONNECTED) {
+                    p.state = PantoState.DISCONNECTED;
+                    p.activeFeederId = FeederTopologyIndex.FEEDER_NONE;
+                    p.activeSpan = null;
+                    p.breakRequestedGen = -1L;
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+
+        // Case 3: Group was completely DISCONNECTED, now making initial connection to targetFeeder
+        if (FeederTopologyIndex.FEEDER_NONE.equals(groupActiveFeeder)) {
+            if (requireTieOpenVerificationBeforeMake) {
+                // Defensive 2-stage guard: wait 1 solved tick to confirm tie breaker isolation before Making new feeder
+                for (int idx : groupPantoIndices) {
+                    PantoSlot p = slot.pantoSlots.get(idx);
+                    p.state = PantoState.SWITCHING_BREAK;
+                    p.activeFeederId = FeederTopologyIndex.FEEDER_NONE;
+                    p.activeSpan = null;
+                    p.breakRequestedGen = -1L; // populated right after slot.circuitGen++
+                }
+                return true;
+            }
+            for (int idx : groupPantoIndices) {
+                PantoSlot p = slot.pantoSlots.get(idx);
+                if (rawContact[idx] && targetFeeder.equals(rawFeeder[idx])) {
+                    p.state = PantoState.CONNECTING;
+                    p.activeFeederId = targetFeeder;
+                    p.activeSpan = rawSpan[idx];
+                    p.activeSpanT = rawT[idx];
+                } else {
+                    p.state = PantoState.DISCONNECTED;
+                    p.activeFeederId = FeederTopologyIndex.FEEDER_NONE;
+                    p.activeSpan = null;
+                }
+            }
+            return true;
+        }
+
+        // Case 4: Feeder change on this conducting bus group -> 2-stage Break-Before-Make across entire group!
+        if (!targetFeeder.equals(groupActiveFeeder)) {
+            for (int idx : groupPantoIndices) {
+                PantoSlot p = slot.pantoSlots.get(idx);
+                p.state = PantoState.SWITCHING_BREAK;
+                p.activeFeederId = FeederTopologyIndex.FEEDER_NONE;
+                p.activeSpan = null;
+                p.breakRequestedGen = -1L; // populated right after slot.circuitGen++
+            }
+            CreateBulletTrain.LOGGER.debug(
+                    "[Phase1A] Consist {} group initiated 2-stage BBM SWITCHING_BREAK ({} -> {})",
+                    slot.consistId.toString().substring(0, 8),
+                    groupActiveFeeder,
+                    targetFeeder
+            );
+            return true;
+        }
+
+        // Case 5: Same feeder (MBB across consecutive spans of the same feeder)
+        boolean changed = false;
+        for (int idx : groupPantoIndices) {
+            PantoSlot p = slot.pantoSlots.get(idx);
+            if (rawContact[idx] && targetFeeder.equals(rawFeeder[idx])) {
+                if (p.state == PantoState.DISCONNECTED) {
+                    // Secondary pantograph finished crossing air section into matching feeder -> safe to connect!
+                    p.state = PantoState.CONNECTING;
+                    p.activeFeederId = targetFeeder;
+                    p.activeSpan = rawSpan[idx];
+                    p.activeSpanT = rawT[idx];
+                    changed = true;
+                } else {
+                    p.activeSpan = rawSpan[idx];
+                    p.activeSpanT = rawT[idx];
+                }
+            } else {
+                // This pantograph lost contact or sits on a non-matching feeder -> isolate it immediately
+                if (p.state != PantoState.DISCONNECTED) {
+                    p.state = PantoState.DISCONNECTED;
+                    p.activeFeederId = FeederTopologyIndex.FEEDER_NONE;
+                    p.activeSpan = null;
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
+    private boolean ensureConsistCircuitTopology(TrainCircuitSlot slot, TrainConsistSnapshot consist) {
+        String fp = consist.topologyFingerprint();
+        int carCount = consist.carCount();
+        List<Integer> pantoCarIndices = consist.pantographCanonicalIndices();
+        int tieIdx = consist.busTieCouplerIndex();
+
+        boolean matches = fp.equals(slot.topologyFingerprint)
+                && slot.carNodes.length == carCount
+                && slot.pantoSlots.size() == pantoCarIndices.size()
+                && slot.busTieCouplerIndex == tieIdx;
+        if (matches) {
+            for (int i = 0; i < pantoCarIndices.size(); i++) {
+                PantoSlot ps = slot.pantoSlots.get(i);
+                TrainConsistSnapshot.CarSnapshot car = consist.canonicalCars().get(pantoCarIndices.get(i));
+                if (ps.canonicalCarIdx != pantoCarIndices.get(i) || !ps.carTrainId.equals(car.trainId())) {
+                    matches = false;
+                    break;
+                }
+            }
+        }
+        if (matches) {
+            return false;
+        }
+
+        // Clean up any existing cuts before re-allocating bus nodes / pantograph slots
+        for (PantoSlot oldPanto : slot.pantoSlots) {
+            tapStrategy.cleanup(oldPanto.tapState);
+        }
+
+        CarBusNodes[] newCarNodes = new CarBusNodes[carCount];
+        for (int i = 0; i < carCount; i++) {
+            int baseId = nextNodeId.getAndAdd(2);
+            newCarNodes[i] = new CarBusNodes(
+                    new AttachedNode(baseId, OWNER_GND),
+                    new AttachedNode(baseId + 1, OWNER_BUS)
+            );
+        }
+
+        HvBusCoupler[] newCouplers = new HvBusCoupler[Math.max(0, carCount - 1)];
+        boolean defaultClosed = slot.breakerMode != HvBusCoupler.BreakerMode.OPEN;
+        for (int k = 0; k < newCouplers.length; k++) {
+            UUID subA = consist.canonicalCars().get(k).subLevelId();
+            UUID subB = consist.canonicalCars().get(k + 1).subLevelId();
+            newCouplers[k] = new HvBusCoupler(
+                    k,
+                    subA,
+                    subB,
+                    k == tieIdx,
+                    defaultClosed,
+                    consist.controlLinkIntact()
+            );
+        }
+
+        List<PantoSlot> newPantos = new ArrayList<>(pantoCarIndices.size());
+        for (int cIdx : pantoCarIndices) {
+            UUID carTrainId = consist.canonicalCars().get(cIdx).trainId();
+            newPantos.add(new PantoSlot(cIdx, carTrainId));
+        }
+
+        boolean wasInitialized = slot.topologyFingerprint != null;
+        slot.topologyFingerprint = fp;
+        slot.carNodes = newCarNodes;
+        slot.couplers = newCouplers;
+        slot.pantoSlots = newPantos;
+        slot.busTieCouplerIndex = tieIdx;
+        slot.tieBreakerClosed = defaultClosed;
+        slot.tieOpenRequestedGen = -1L;
+        slot.verifiedTieOpenGen = -1L;
+        return wasInitialized;
+    }
+
+    private static boolean hasCrossUnitFeederConflict(Set<String> unit0Feeders, Set<String> unit1Feeders) {
+        if (unit0Feeders.isEmpty() || unit1Feeders.isEmpty()) {
+            return false;
+        }
+        if (unit0Feeders.size() > 1 || unit1Feeders.size() > 1) {
+            return true;
+        }
+        String f0 = unit0Feeders.iterator().next();
+        String f1 = unit1Feeders.iterator().next();
+        return !f0.equals(f1);
+    }
+
+    private static boolean allPantosInState(List<PantoSlot> pantos, PantoState target) {
+        for (PantoSlot p : pantos) {
+            if (p.state != target) {
+                return false;
+            }
+        }
+        return !pantos.isEmpty();
     }
 
     // -------------------------------------------------------------------------
@@ -374,7 +934,43 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             Step15Observation step15,
             long obsTick
     ) {
-        TrainCircuitSlot slot = getOrCreateSlot(trainId);
+        PantoSnapshot p1 = new PantoSnapshot(
+                0,
+                step15.feederId(),
+                step15.pantoState(),
+                step15.pantoConnected(),
+                step15.activeSpan(),
+                step15.activeSpanT(),
+                step15.connectingTicks()
+        );
+        ConsistStep15Observation wrapped = new ConsistStep15Observation(
+                step15.circuitGen(),
+                getBreakerMode(trainId),
+                true,
+                true,
+                List.of(p1),
+                step15.pantoConnected() ? 1 : 0,
+                step15.pantoConnected(),
+                step15.pantoState() == PantoState.SWITCHING_BREAK,
+                step15.pantoState() == PantoState.CONNECTING,
+                step15.connectingTicks(),
+                step15.bridgingDetected(),
+                step15.forceDisconnectActive(),
+                step15.delayFaultActive(),
+                step15.invalidatedThisTick(),
+                step15.wasEnergizedRecently(),
+                step15
+        );
+        return phase4aConsumeConsistNonBlocking(trainId, wrapped, obsTick);
+    }
+
+    @Override
+    public Phase4aEvaluation phase4aConsumeConsistNonBlocking(
+            UUID consistId,
+            ConsistStep15Observation step15,
+            long obsTick
+    ) {
+        TrainCircuitSlot slot = getOrCreateSlot(consistId);
 
         // Strictly non-blocking atomic read (ZERO Future#get, ZERO locks)
         long t0 = System.nanoTime();
@@ -402,6 +998,8 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                     0.0,
                     0.0,
                     0.0,
+                    0.0,
+                    0,
                     latestDimSolveMs
             );
         }
@@ -413,26 +1011,27 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
         double wireVoltageV = snap.wireVoltageMagV();
         boolean underVoltage = wireVoltageV < Phase0bConfig.minOperatingVoltageV();
 
-        boolean stateAllowsPower = step15.pantoConnected()
-                && (step15.pantoState() == PantoState.CONNECTING || step15.pantoState() == PantoState.ENERGIZED);
+        boolean stateAllowsPower = step15.anyPantoConnected()
+                && step15.breakerMode() != HvBusCoupler.BreakerMode.OPEN;
 
         boolean valid = stateAllowsPower
                 && snap.connectedInCircuit()
                 && genMatch
                 && !ttlExpired
                 && !bridging
-                && !underVoltage;
+                && !underVoltage
+                && snap.hvEnergizedUnits() > 0;
 
         if (valid) {
-            if (slot.pantoState == PantoState.CONNECTING) {
-                slot.pantoState = PantoState.ENERGIZED;
+            for (PantoSlot p : slot.pantoSlots) {
+                if (p.state == PantoState.CONNECTING) {
+                    p.state = PantoState.ENERGIZED;
+                }
             }
             slot.everEnergized = true;
             slot.lastEnergizedTick = obsTick;
         }
 
-        // Report actual solved values only when generation matches & connected; otherwise zero electrical outputs
-        // to prevent stale voltage/current leaking into control calculations.
         boolean safeToReportLive = stateAllowsPower && snap.connectedInCircuit() && genMatch && !ttlExpired && !bridging;
 
         return new Phase4aEvaluation(
@@ -448,15 +1047,17 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                 safeToReportLive ? wireVoltageV : 0.0,
                 safeToReportLive ? snap.signedWireVoltageV() : 0.0,
                 safeToReportLive ? snap.drawnCurrentA() : 0.0,
+                safeToReportLive ? snap.maxPantoCurrentA() : 0.0,
                 safeToReportLive ? snap.drawnPowerW() : 0.0,
                 safeToReportLive ? snap.regenInjectedW() : 0.0,
                 safeToReportLive ? snap.regenAcceptedW() : 0.0,
+                safeToReportLive ? snap.hvEnergizedUnits() : 0,
                 snap.ceeSolveMs() > 0.0 ? snap.ceeSolveMs() : latestDimSolveMs
         );
     }
 
     // -------------------------------------------------------------------------
-    // Phase 4B: Non-Blocking Enqueue (Topology vs Same-Edge Resistance / Norton)
+    // Phase 4B: Non-Blocking Enqueue (Single-Car & Multi-Car Consist)
     // -------------------------------------------------------------------------
 
     @Override
@@ -474,15 +1075,123 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
         slot.dimension = level.dimension();
 
         boolean connect = step15.pantoConnected() && step15.activeSpan() != null;
-        boolean isBreakStage = step15.pantoState() == PantoState.SWITCHING_BREAK;
+        boolean isBreak = step15.pantoState() == PantoState.SWITCHING_BREAK;
+        PantoIntent p0 = new PantoIntent(
+                0,
+                0,
+                trainId,
+                connect,
+                isBreak,
+                step15.feederId(),
+                connect ? step15.activeSpan() : null,
+                step15.activeSpanT()
+        );
+        enqueueCompiledIntent(
+                slot,
+                level.dimension(),
+                step15.circuitGen(),
+                obsTick,
+                1,
+                -1,
+                new boolean[]{true},
+                new boolean[0],
+                true,
+                isBreak,
+                List.of(p0),
+                connect,
+                targetLoadResistanceOhm,
+                regenInjectedW,
+                regenReferenceVoltageSignedV,
+                forceTopologyRecreate
+        );
+    }
 
+    @Override
+    public void phase4bEnqueueConsistIntent(
+            ServerLevel level,
+            TrainConsistSnapshot consist,
+            ConsistStep15Observation step15,
+            double targetConsistLoadResistanceOhm,
+            double regenInjectedW,
+            double regenReferenceVoltageSignedV,
+            boolean forceTopologyRecreate,
+            long obsTick
+    ) {
+        TrainCircuitSlot slot = getOrCreateSlot(consist.consistId());
+        slot.dimension = level.dimension();
+
+        int carCount = consist.carCount();
+        boolean[] carRailed = new boolean[carCount];
+        for (int i = 0; i < carCount; i++) {
+            carRailed[i] = consist.canonicalCars().get(i).railed();
+        }
+        boolean[] couplerClosed = new boolean[slot.couplers.length];
+        for (int k = 0; k < slot.couplers.length; k++) {
+            couplerClosed[k] = slot.couplers[k].isHvBreakerClosed();
+        }
+
+        List<PantoIntent> pantoIntents = new ArrayList<>(step15.pantographs().size());
+        for (int i = 0; i < step15.pantographs().size(); i++) {
+            PantoSnapshot ps = step15.pantographs().get(i);
+            UUID carTrainId = consist.canonicalCars().get(ps.canonicalCarIndex()).trainId();
+            boolean connect = ps.connected() && ps.activeSpan() != null;
+            pantoIntents.add(new PantoIntent(
+                    i,
+                    ps.canonicalCarIndex(),
+                    carTrainId,
+                    connect,
+                    ps.state() == PantoState.SWITCHING_BREAK,
+                    ps.feederId(),
+                    connect ? ps.activeSpan() : null,
+                    ps.activeSpanT()
+            ));
+        }
+
+        enqueueCompiledIntent(
+                slot,
+                level.dimension(),
+                step15.circuitGen(),
+                obsTick,
+                carCount,
+                slot.busTieCouplerIndex,
+                carRailed,
+                couplerClosed,
+                step15.tieBreakerClosed(),
+                step15.anySwitchingBreak(),
+                Collections.unmodifiableList(pantoIntents),
+                step15.anyPantoConnected(),
+                targetConsistLoadResistanceOhm,
+                regenInjectedW,
+                regenReferenceVoltageSignedV,
+                forceTopologyRecreate
+        );
+    }
+
+    private static void enqueueCompiledIntent(
+            TrainCircuitSlot slot,
+            ResourceKey<Level> dimension,
+            long circuitGen,
+            long obsTick,
+            int carCount,
+            int busTieCouplerIndex,
+            boolean[] carRailed,
+            boolean[] couplerClosed,
+            boolean tieBreakerClosed,
+            boolean anyBreakStage,
+            List<PantoIntent> pantoIntents,
+            boolean anyConnected,
+            double targetLoadResistanceOhm,
+            double regenInjectedW,
+            double regenReferenceVoltageSignedV,
+            boolean forceTopologyRecreate
+    ) {
         double safeLoadR = Mth.clamp(
                 Double.isFinite(targetLoadResistanceOhm) ? targetLoadResistanceOhm : Phase0bConfig.idleAuxResistanceOhm(),
                 Phase0bConfig.minLoadResistanceOhm(),
                 Phase0bConfig.idleAuxResistanceOhm()
         );
 
-        double effectiveRegenW = connect ? Math.max(0.0, regenInjectedW) : 0.0;
+        double effectiveRegenW = anyConnected ? Math.max(0.0, regenInjectedW) : 0.0;
         double rSrc = Math.max(1.0, Phase0bConfig.regenSourceResistanceOhm());
         double regenCurrentA = 0.0;
 
@@ -491,7 +1200,6 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             if (refMagV < Phase0bConfig.minOperatingVoltageV()) {
                 refMagV = Phase0bConfig.nominalBusVoltageV();
             }
-            // Overvoltage curtailment: smoothly clamp injected current to zero above maxOperatingVoltageV
             double maxV = Phase0bConfig.maxOperatingVoltageV();
             if (refMagV >= maxV) {
                 effectiveRegenW = 0.0;
@@ -499,29 +1207,29 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             } else {
                 double polaritySign = regenReferenceVoltageSignedV < -1.0 ? -1.0 : 1.0;
                 double rawI = effectiveRegenW / Math.max(1.0, refMagV);
-                // Add shunt compensation V/R_src so delivered Norton current tracks target regenInjectedW cleanly
                 double compensatedI = rawI + (refMagV / rSrc);
                 double clampedMagI = Math.min(Phase0bConfig.regenMaxCurrentA(), compensatedI);
                 regenCurrentA = polaritySign * clampedMagI;
             }
         }
 
-        CircuitIntent intent = new CircuitIntent(
-                level.dimension(),
-                step15.circuitGen(),
+        slot.pendingIntent.set(new CircuitIntent(
+                dimension,
+                circuitGen,
                 obsTick,
-                connect,
-                isBreakStage,
-                step15.feederId(),
-                connect ? step15.activeSpan() : null,
-                step15.activeSpanT(),
+                carCount,
+                busTieCouplerIndex,
+                carRailed,
+                couplerClosed,
+                tieBreakerClosed,
+                anyBreakStage,
+                pantoIntents,
                 safeLoadR,
                 effectiveRegenW,
                 regenCurrentA,
                 rSrc,
                 forceTopologyRecreate
-        );
-        slot.pendingIntent.set(intent);
+        ));
     }
 
     // -------------------------------------------------------------------------
@@ -545,16 +1253,78 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             if (intent == null || !dim.equals(intent.dimension())) {
                 continue;
             }
+            if (intent.carCount() != slot.carNodes.length || intent.pantoIntents().size() != slot.pantoSlots.size()) {
+                // Topology changed concurrently before Phase 4B re-enqueued; safely disconnect all taps
+                for (PantoSlot p : slot.pantoSlots) {
+                    strategy.disconnect(p.tapState, sd);
+                }
+                continue;
+            }
 
-            if (!intent.connectPantograph() || intent.span() == null) {
-                strategy.disconnect(slot.tapState, sd);
+            int carCount = intent.carCount();
+            boolean[] couplerClosed = intent.couplerClosed();
+
+            // 1. Identify which connected bus components actually have >= 1 requested pantograph connection.
+            //    Unenergized components (DISCONNECTED / SWITCHING_BREAK / OPEN) are NOT injected so their
+            //    busNodes remain cleanly absent from CircuitBuilder (required by verifyDisconnected & zero MNA overhead).
+            int[] compId = computeBusComponents(carCount, couplerClosed);
+            Set<Integer> activeComps = new HashSet<>();
+            for (PantoIntent pi : intent.pantoIntents()) {
+                if (pi.connect() && pi.span() != null) {
+                    activeComps.add(compId[pi.canonicalCarIdx()]);
+                }
+            }
+
+            // 2. Connect / disconnect each pantograph tap independently
+            List<PantoInjection> pantoInjections = new ArrayList<>(intent.pantoIntents().size());
+            Set<Integer> actuallyTappedComps = new HashSet<>();
+            String primaryFeeder = FeederTopologyIndex.FEEDER_NONE;
+            boolean anyConnected = false;
+
+            for (PantoIntent pi : intent.pantoIntents()) {
+                PantoSlot ps = slot.pantoSlots.get(pi.pantoIndex());
+                if (!pi.connect() || pi.span() == null) {
+                    strategy.disconnect(ps.tapState, sd);
+                    pantoInjections.add(new PantoInjection(pi.pantoIndex(), pi.canonicalCarIdx(), false, pi.isBreakStage(), FeederTopologyIndex.FEEDER_NONE));
+                    continue;
+                }
+                AttachedNode carBus = slot.carNodes[pi.canonicalCarIdx()].busNode();
+                boolean tapped = strategy.connect(
+                        pi.carTrainId(),
+                        ps.tapState,
+                        builder,
+                        sd,
+                        pi.span(),
+                        pi.spanT(),
+                        carBus,
+                        Phase0bConfig.pantoContactResistanceOhm(),
+                        intent.forceTopologyRecreate()
+                );
+                if (tapped) {
+                    anyConnected = true;
+                    actuallyTappedComps.add(compId[pi.canonicalCarIdx()]);
+                    if (FeederTopologyIndex.FEEDER_NONE.equals(primaryFeeder)) {
+                        primaryFeeder = pi.feederId();
+                    }
+                    pantoInjections.add(new PantoInjection(pi.pantoIndex(), pi.canonicalCarIdx(), true, false, pi.feederId()));
+                } else {
+                    pantoInjections.add(new PantoInjection(pi.pantoIndex(), pi.canonicalCarIdx(), false, pi.isBreakStage(), FeederTopologyIndex.FEEDER_NONE));
+                }
+            }
+
+            if (!anyConnected) {
                 slot.lastBridgingDetected = false;
                 slot.activeInjection = new ActiveInjection(
                         intent.circuitGen(),
                         intent.enqueuedTick(),
                         currentTick,
+                        carCount,
+                        intent.busTieCouplerIndex(),
+                        intent.tieBreakerClosed(),
                         false,
-                        intent.isBreakStage(),
+                        intent.anyBreakStage(),
+                        Collections.unmodifiableList(pantoInjections),
+                        couplerClosed,
                         FeederTopologyIndex.FEEDER_NONE,
                         false,
                         0.0
@@ -562,53 +1332,45 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                 continue;
             }
 
-            // 1. Grounding bogey: CircuitBuilder#ground takes CONDUCTANCE in Siemens (1.0 / R_ground), NOT Ohms!
-            builder.ground(slot.groundNode, Phase0bConfig.groundConductanceSiemens());
+            // 3. Connect closed inter-car HV bus couplers (0.02 Ohm) inside active components ONLY
+            double rCoupler = Phase1Config.hvBusCouplerResistanceOhm();
+            for (int k = 0; k < couplerClosed.length; k++) {
+                if (couplerClosed[k] && actuallyTappedComps.contains(compId[k])) {
+                    builder.connect(
+                            slot.carNodes[k].busNode(),
+                            slot.carNodes[k + 1].busNode(),
+                            ElectricalProperties.resistor(rCoupler)
+                    );
+                }
+            }
 
-            // 2. Tap catenary span via selected strategy (Path A SPAN_CUT or Path B ENDPOINT_TAP)
-            boolean tapped = strategy.connect(
-                    slot.trainId,
-                    slot.tapState,
-                    builder,
-                    sd,
-                    intent.span(),
-                    intent.spanT(),
-                    slot.busNode,
-                    Phase0bConfig.pantoContactResistanceOhm(),
-                    intent.forceTopologyRecreate()
+            // 4. Defense-in-depth BFS bridging check over EVERY conducting bus component!
+            boolean bridging = detectConsistBusGroupBridging(
+                    builder, sd, feederIndex, slot.carNodes, intent.pantoIntents(), compId, actuallyTappedComps
             );
-            if (!tapped) {
-                slot.activeInjection = new ActiveInjection(
-                        intent.circuitGen(),
-                        intent.enqueuedTick(),
-                        currentTick,
-                        false,
-                        intent.isBreakStage(),
-                        FeederTopologyIndex.FEEDER_NONE,
-                        false,
-                        0.0
-                );
-                continue;
-            }
-
-            // 3. Bus-group multi-feeder bridging assertion (Phase 0B §3.2 future multi-panto bus-group guard)
-            boolean bridging = detectBusGroupBridging(builder, sd, feederIndex, slot.busNode, intent.span());
             if (bridging) {
-                // Emergency abort: disconnect immediately so no cross-feeder bridge ever enters the solver
-                strategy.disconnect(slot.tapState, sd);
+                // Emergency abort: remove ALL pantograph taps immediately so cross-feeder bridge NEVER enters solver
+                for (PantoSlot ps : slot.pantoSlots) {
+                    strategy.disconnect(ps.tapState, sd);
+                }
                 slot.lastBridgingDetected = true;
                 CreateBulletTrain.LOGGER.error(
-                        "[Phase0B] EMERGENCY: Cross-feeder bridging detected on bus group for train {} (gen={}) — disconnected!",
-                        slot.trainId.toString().substring(0, 8),
+                        "[Phase1A] EMERGENCY: Cross-feeder bridging detected on HV bus group for consist {} (gen={}) — disconnected all pantographs!",
+                        slot.consistId.toString().substring(0, 8),
                         intent.circuitGen()
                 );
                 slot.activeInjection = new ActiveInjection(
                         intent.circuitGen(),
                         intent.enqueuedTick(),
                         currentTick,
+                        carCount,
+                        intent.busTieCouplerIndex(),
+                        intent.tieBreakerClosed(),
                         false,
                         false,
-                        intent.feederId(),
+                        Collections.unmodifiableList(pantoInjections),
+                        couplerClosed,
+                        primaryFeeder,
                         true,
                         0.0
                 );
@@ -616,28 +1378,61 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             }
             slot.lastBridgingDetected = false;
 
-            // 4. Inject either Norton reverse-feed source (regen_inject) OR virtual load resistor (R > 0)
-            if (intent.regenInjectedW() > 0.0 && Math.abs(intent.regenCurrentA()) > 1.0e-6) {
-                // MUST use Norton current source (voltageSource = 0, isForcedVoltageSource = false) —
-                // avoids MNA singularity & CEE SimulationTicker InWorldNode-only sourceAmps limitation.
-                ElectricalProperties nortonSource = new ElectricalProperties(
-                        intent.regenSourceResistanceOhm(),
-                        0.0,
-                        intent.regenCurrentA()
-                );
-                builder.connect(slot.groundNode, slot.busNode, nortonSource);
-            } else {
-                double rLoad = Math.max(Phase0bConfig.minLoadResistanceOhm(), intent.loadResistanceOhm());
-                builder.connect(slot.groundNode, slot.busNode, ElectricalProperties.resistor(rLoad));
+            // 5. Ground every railed car in an active component + distribute traction load / regen source
+            int energizedCarCount = 0;
+            for (int i = 0; i < carCount; i++) {
+                if (actuallyTappedComps.contains(compId[i])) {
+                    energizedCarCount++;
+                }
+            }
+            energizedCarCount = Math.max(1, energizedCarCount);
+
+            // Grounding conductance in Siemens (1.0 / R_ground):
+            //   1-car train -> Phase 0B default (0.1 Ohm = 10 S) for 100% backward compatibility
+            //   Multi-car EMU -> Spec v1.2 §4.1 standard track per-car ground (0.85 Ohm = 1.176 S per car)
+            double perCarGroundSiemens = (carCount == 1)
+                    ? Phase0bConfig.groundConductanceSiemens()
+                    : (1.0 / Math.max(0.005, Phase1Config.standardTrackGroundResistanceOhm()));
+
+            boolean useRegen = intent.regenInjectedW() > 0.0 && Math.abs(intent.regenCurrentA()) > 1.0e-6;
+            double rCarLoad = Math.max(
+                    Phase0bConfig.minLoadResistanceOhm(),
+                    intent.loadResistanceOhm() * energizedCarCount
+            );
+            double rCarRegenSrc = Math.max(1.0, intent.regenSourceResistanceOhm() * energizedCarCount);
+            double iCarRegen = intent.regenCurrentA() / energizedCarCount;
+
+            for (int i = 0; i < carCount; i++) {
+                if (!actuallyTappedComps.contains(compId[i])) {
+                    continue;
+                }
+                CarBusNodes cn = slot.carNodes[i];
+                if (i < intent.carRailed().length && intent.carRailed()[i]) {
+                    builder.ground(cn.groundNode(), perCarGroundSiemens);
+                } else {
+                    // Fallback weak reference if a single car momentarily reports unrailed while energized
+                    builder.ground(cn.groundNode(), 1.0e-3);
+                }
+                if (useRegen) {
+                    ElectricalProperties nortonSource = new ElectricalProperties(rCarRegenSrc, 0.0, iCarRegen);
+                    builder.connect(cn.groundNode(), cn.busNode(), nortonSource);
+                } else {
+                    builder.connect(cn.groundNode(), cn.busNode(), ElectricalProperties.resistor(rCarLoad));
+                }
             }
 
             slot.activeInjection = new ActiveInjection(
                     intent.circuitGen(),
                     intent.enqueuedTick(),
                     currentTick,
+                    carCount,
+                    intent.busTieCouplerIndex(),
+                    intent.tieBreakerClosed(),
                     true,
-                    false,
-                    intent.feederId(),
+                    intent.anyBreakStage(),
+                    Collections.unmodifiableList(pantoInjections),
+                    couplerClosed,
+                    primaryFeeder,
                     false,
                     intent.regenInjectedW()
             );
@@ -659,7 +1454,6 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             return;
         }
 
-        // Guard against CEE upstream quirk where SimulationTicker#future is not cleared on empty-node early return
         if (lastProcessedResultsByDim.get(dim) == results) {
             return;
         }
@@ -680,8 +1474,6 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             if (!dim.equals(slot.dimension)) {
                 continue;
             }
-            // MinecraftServer#tickServer increments tickCount between HEAD (AddToElectricGraphEvent)
-            // and TAIL (FinishElectricSimulationEvent), so currentTick is typically injectedTick + 1.
             ActiveInjection inj = slot.activeInjection;
             if (inj == null) {
                 continue;
@@ -692,35 +1484,101 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             }
             slot.activeInjection = null;
 
-            // 1. Verify 2-stage BBM Break deletion reflection in the actually solved graph
-            if (inj.isBreakStage()) {
-                boolean disconnectedCleanly = strategy.verifyDisconnected(slot.tapState, results, event.sd, slot.busNode);
-                if (disconnectedCleanly) {
-                    slot.verifiedBreakGen = inj.circuitGen();
+            if (inj.carCount() != slot.carNodes.length || inj.pantoInjections().size() != slot.pantoSlots.size()) {
+                continue;
+            }
+
+            // 1. Verify tie-breaker isolation if requested OPEN
+            int tieIdx = inj.busTieCouplerIndex();
+            if (!inj.tieBreakerClosed() && tieIdx >= 0 && tieIdx + 1 < slot.carNodes.length) {
+                boolean tieStillLinked = areBusNodesAdjacent(
+                        results.circuitBuilder,
+                        slot.carNodes[tieIdx].busNode(),
+                        slot.carNodes[tieIdx + 1].busNode()
+                );
+                if (!tieStillLinked && slot.tieOpenRequestedGen == inj.circuitGen()) {
+                    slot.verifiedTieOpenGen = inj.circuitGen();
                 }
             }
 
-            // 2. Extract polarity-agnostic voltage & net pantograph current from solved graph
-            double signedWireVoltageV = 0.0;
-            double drawnCurrentA = 0.0;
-            double drawnPowerW = 0.0;
-            double regenAcceptedW = 0.0;
+            // 2. Verify 2-stage BBM Break deletion reflection for every pantograph in SWITCHING_BREAK
+            for (PantoInjection pi : inj.pantoInjections()) {
+                if (pi.isBreakStage()) {
+                    PantoSlot ps = slot.pantoSlots.get(pi.pantoIndex());
+                    AttachedNode carBus = slot.carNodes[pi.canonicalCarIdx()].busNode();
+                    boolean disconnectedCleanly = strategy.verifyDisconnected(ps.tapState, results, event.sd, carBus);
+                    if (disconnectedCleanly) {
+                        ps.verifiedBreakGen = inj.circuitGen();
+                    }
+                }
+            }
+
+            // 3. Extract worst-case wire voltage, aggregate & max per-pantograph current, power, and energized unit count
+            double minMagVoltageV = Double.POSITIVE_INFINITY;
+            double worstSignedVoltageV = 0.0;
+            double totalDrawnCurrentA = 0.0;
+            double maxPantoCurrentA = 0.0;
+            double totalDrawnPowerW = 0.0;
+            double totalRegenAcceptedW = 0.0;
             boolean bridging = inj.bridgingDetectedAtInject();
 
-            if (inj.connected() && !bridging) {
-                double rawV = results.getVoltageAt(slot.busNode, slot.groundNode);
-                signedWireVoltageV = Double.isFinite(rawV) ? rawV : 0.0;
-                double iPantoIntoTrain = strategy.readPantographCurrentIntoTrain(slot.tapState, results);
-                double netPowerIntoTrainW = signedWireVoltageV * iPantoIntoTrain;
-                if (netPowerIntoTrainW >= 0.0) {
-                    drawnPowerW = netPowerIntoTrainW;
-                    drawnCurrentA = Math.abs(iPantoIntoTrain);
-                    regenAcceptedW = 0.0;
-                } else {
-                    drawnPowerW = 0.0;
-                    drawnCurrentA = 0.0;
-                    regenAcceptedW = -netPowerIntoTrainW;
+            boolean unit0Energized = false;
+            boolean unit1Energized = false;
+            double minOpV = Phase0bConfig.minOperatingVoltageV();
+
+            if (inj.anyConnected() && !bridging) {
+                for (PantoInjection pi : inj.pantoInjections()) {
+                    if (!pi.connected()) {
+                        continue;
+                    }
+                    PantoSlot ps = slot.pantoSlots.get(pi.pantoIndex());
+                    CarBusNodes cn = slot.carNodes[pi.canonicalCarIdx()];
+                    double rawV = results.getVoltageAt(cn.busNode(), cn.groundNode());
+                    double signedV = Double.isFinite(rawV) ? rawV : 0.0;
+                    double magV = Math.abs(signedV);
+                    if (magV < minMagVoltageV) {
+                        minMagVoltageV = magV;
+                        worstSignedVoltageV = signedV;
+                    }
+
+                    double iPantoIntoTrain = strategy.readPantographCurrentIntoTrain(ps.tapState, results);
+                    double iMag = Math.abs(iPantoIntoTrain);
+                    if (iMag > maxPantoCurrentA) {
+                        maxPantoCurrentA = iMag;
+                    }
+
+                    double netPowerW = signedV * iPantoIntoTrain;
+                    if (netPowerW >= 0.0) {
+                        totalDrawnPowerW += netPowerW;
+                        totalDrawnCurrentA += iMag;
+                    } else {
+                        totalRegenAcceptedW += (-netPowerW);
+                    }
+
+                    if (magV >= minOpV) {
+                        if (tieIdx >= 0 && pi.canonicalCarIdx() > tieIdx) {
+                            unit1Energized = true;
+                        } else {
+                            unit0Energized = true;
+                        }
+                    }
                 }
+            }
+
+            if (!Double.isFinite(minMagVoltageV)) {
+                worstSignedVoltageV = 0.0;
+            }
+
+            int hvEnergizedUnits;
+            if (!inj.anyConnected() || bridging || (!unit0Energized && !unit1Energized)) {
+                hvEnergizedUnits = 0;
+            } else if (tieIdx < 0) {
+                hvEnergizedUnits = 1;
+            } else if (inj.tieBreakerClosed()) {
+                // Closed tie breaker energizes both 3-car units from any energized pantograph
+                hvEnergizedUnits = 2;
+            } else {
+                hvEnergizedUnits = (unit0Energized ? 1 : 0) + (unit1Energized ? 1 : 0);
             }
 
             int latencyTicks = (int) Math.max(0L, currentTick - inj.enqueuedTick());
@@ -729,14 +1587,16 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                     inj.enqueuedTick(),
                     currentTick,
                     latencyTicks,
-                    inj.feederId(),
-                    inj.connected(),
+                    inj.primaryFeederId(),
+                    inj.anyConnected(),
                     bridging,
-                    signedWireVoltageV,
-                    drawnCurrentA,
-                    drawnPowerW,
+                    worstSignedVoltageV,
+                    totalDrawnCurrentA,
+                    maxPantoCurrentA,
+                    totalDrawnPowerW,
                     inj.regenInjectedW(),
-                    regenAcceptedW,
+                    totalRegenAcceptedW,
+                    hvEnergizedUnits,
                     ceeSolveMs
             );
 
@@ -744,16 +1604,134 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
         }
     }
 
+    private static int[] computeBusComponents(int carCount, boolean[] couplerClosed) {
+        int[] comp = new int[carCount];
+        int currentComp = 0;
+        for (int i = 0; i < carCount; i++) {
+            comp[i] = currentComp;
+            if (i < couplerClosed.length && !couplerClosed[i]) {
+                currentComp++;
+            }
+        }
+        return comp;
+    }
+
+    /**
+     * Defense-in-depth BFS over every energized conducting HV bus component in {@link CircuitBuilder}.
+     * Traverses virtual bus nodes ({@code bt_virtual_bus}) and catenary cut nodes (strictly NEVER crossing
+     * {@code bt_virtual_gnd}) to assert that EVERY conducting component touches at most 1 external feeder ID.
+     */
+    private static boolean detectConsistBusGroupBridging(
+            CircuitBuilder builder,
+            InfrastructureSavedData sd,
+            FeederTopologyIndex feederIndex,
+            CarBusNodes[] carNodes,
+            List<PantoIntent> pantoIntents,
+            int[] compId,
+            Set<Integer> activeComps
+    ) {
+        Map<Integer, Set<String>> feedersByComp = new HashMap<>();
+
+        // 1. Seed directly from connected pantograph spans
+        for (PantoIntent pi : pantoIntents) {
+            if (!pi.connect() || pi.span() == null) {
+                continue;
+            }
+            int c = compId[pi.canonicalCarIdx()];
+            String f = feederIndex.resolveFeederId(sd, pi.span());
+            if (!FeederTopologyIndex.FEEDER_NONE.equals(f)) {
+                feedersByComp.computeIfAbsent(c, k -> new HashSet<>()).add(f);
+            }
+        }
+
+        // 2. Graph BFS starting from each car's busNode across virtual bus edges and cut nodes
+        List<WrappedIndexedNode> all = builder.allNodes();
+        for (int comp : activeComps) {
+            Set<String> compFeeders = feedersByComp.computeIfAbsent(comp, k -> new HashSet<>());
+            Set<Object> visited = new HashSet<>();
+            ArrayDeque<WrappedIndexedNode> queue = new ArrayDeque<>();
+
+            for (int i = 0; i < carNodes.length; i++) {
+                if (compId[i] != comp) {
+                    continue;
+                }
+                WrappedIndexedNode start = builder.getNode(carNodes[i].busNode());
+                if (start != null && visited.add(start.node)) {
+                    queue.addLast(start);
+                }
+            }
+
+            while (!queue.isEmpty()) {
+                WrappedIndexedNode cur = queue.removeFirst();
+                if (cur.adjacency == null) {
+                    continue;
+                }
+                for (Int2ObjectMap.Entry<ElectricalProperties> edge : cur.adjacency.int2ObjectEntrySet()) {
+                    int nbrOrd = edge.getIntKey();
+                    if (nbrOrd < 0 || nbrOrd >= all.size()) {
+                        continue;
+                    }
+                    WrappedIndexedNode nbr = all.get(nbrOrd);
+                    if (nbr == null || nbr.node == null) {
+                        continue;
+                    }
+                    if (nbr.node instanceof InWorldNode iwn) {
+                        String f = feederIndex.resolveFeederId(sd, iwn);
+                        if (!FeederTopologyIndex.FEEDER_NONE.equals(f)) {
+                            compFeeders.add(f);
+                        }
+                    } else if (nbr.node instanceof AttachedNode an) {
+                        // NEVER traverse through grounding bogey nodes!
+                        if (OWNER_GND.equals(an.ownerID)) {
+                            continue;
+                        }
+                        if (visited.add(an)) {
+                            queue.addLast(nbr);
+                        }
+                    }
+                }
+            }
+
+            if (compFeeders.size() > 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean areBusNodesAdjacent(
+            @Nullable CircuitBuilder builder,
+            AttachedNode a,
+            AttachedNode b
+    ) {
+        if (builder == null) {
+            return false;
+        }
+        WrappedIndexedNode wa = builder.getNode(a);
+        if (wa == null || wa.adjacency == null) {
+            return false;
+        }
+        List<WrappedIndexedNode> all = builder.allNodes();
+        for (Int2ObjectMap.Entry<ElectricalProperties> edge : wa.adjacency.int2ObjectEntrySet()) {
+            int ord = edge.getIntKey();
+            if (ord >= 0 && ord < all.size()) {
+                WrappedIndexedNode nbr = all.get(ord);
+                if (nbr != null && b.equals(nbr.node)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static void publishWithOptionalDelay(
             TrainCircuitSlot slot,
             SolvedCircuitSnapshot liveSnapshot,
             long currentTick
     ) {
-        // Non-blocking artificial solver delay simulation (/btdebug phase0b delay_solver <ticks>)
         if (slot.delayRemainingTicks > 0) {
             slot.delayQueue.addLast(new DelayedSnapshot(currentTick + slot.delayHoldTicks, liveSnapshot));
             slot.delayRemainingTicks--;
-            // Release any earlier queued snapshot whose releaseTick has arrived
             while (!slot.delayQueue.isEmpty() && slot.delayQueue.peekFirst().releaseTick() <= currentTick) {
                 DelayedSnapshot due = slot.delayQueue.removeFirst();
                 slot.publishedSnapshot.set(withEffectiveLatency(due.snapshot(), currentTick));
@@ -762,7 +1740,6 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
         }
 
         if (!slot.delayQueue.isEmpty()) {
-            // Drain one delayed stale snapshot first so Phase 4A visibly observes & rejects the late result
             if (slot.emitDelayedStaleOnce) {
                 DelayedSnapshot stale = slot.delayQueue.removeFirst();
                 slot.emitDelayedStaleOnce = false;
@@ -788,51 +1765,13 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                 base.bridgingDetected(),
                 base.signedWireVoltageV(),
                 base.drawnCurrentA(),
+                base.maxPantoCurrentA(),
                 base.drawnPowerW(),
                 base.regenInjectedW(),
                 base.regenAcceptedW(),
+                base.hvEnergizedUnits(),
                 base.ceeSolveMs()
         );
-    }
-
-    /**
-     * Checks the set of feeder IDs reachable from all non-ground contacts attached to {@code busNode}.
-     * Supports single-pantograph now and multi-pantograph HV bus groups in Phase 1+.
-     */
-    private static boolean detectBusGroupBridging(
-            CircuitBuilder builder,
-            InfrastructureSavedData sd,
-            FeederTopologyIndex feederIndex,
-            AttachedNode busNode,
-            InWorldNodeConnection primarySpan
-    ) {
-        Set<String> busFeederIds = new HashSet<>();
-        String primaryFeeder = feederIndex.resolveFeederId(sd, primarySpan);
-        if (!FeederTopologyIndex.FEEDER_NONE.equals(primaryFeeder)) {
-            busFeederIds.add(primaryFeeder);
-        }
-
-        WrappedIndexedNode busWrapped = builder.getNode(busNode);
-        if (busWrapped != null && busWrapped.adjacency != null) {
-            List<WrappedIndexedNode> all = builder.allNodes();
-            for (Int2ObjectMap.Entry<ElectricalProperties> edge : busWrapped.adjacency.int2ObjectEntrySet()) {
-                int nbrOrd = edge.getIntKey();
-                if (nbrOrd < 0 || nbrOrd >= all.size()) {
-                    continue;
-                }
-                WrappedIndexedNode nbr = all.get(nbrOrd);
-                if (nbr == null || feederIndex.isBulletTrainVirtualNode(nbr.node)) {
-                    continue;
-                }
-                if (nbr.node instanceof InWorldNode iwn) {
-                    String f = feederIndex.resolveFeederId(sd, iwn);
-                    if (!FeederTopologyIndex.FEEDER_NONE.equals(f)) {
-                        busFeederIds.add(f);
-                    }
-                }
-            }
-        }
-        return busFeederIds.size() > 1;
     }
 
     private void syncStrategyFromConfigIfUnset() {
@@ -846,15 +1785,25 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
         configStrategySynced = true;
     }
 
-    private TrainCircuitSlot getOrCreateSlot(UUID trainId) {
-        return slots.computeIfAbsent(trainId, id -> new TrainCircuitSlot(id, nextNodeId.getAndAdd(4)));
+    private TrainCircuitSlot getOrCreateSlot(UUID consistId) {
+        return slots.computeIfAbsent(consistId, id -> {
+            int baseId = nextNodeId.getAndAdd(2);
+            return new TrainCircuitSlot(
+                    id,
+                    new AttachedNode(baseId, OWNER_GND),
+                    new AttachedNode(baseId + 1, OWNER_BUS)
+            );
+        });
     }
 
     @Override
     public void removeTrain(UUID trainId) {
         TrainCircuitSlot slot = slots.remove(trainId);
         if (slot != null) {
-            tapStrategy.cleanup(slot.tapState);
+            for (PantoSlot p : slot.pantoSlots) {
+                tapStrategy.cleanup(p.tapState);
+                sweepSensor.removeTrain(p.carTrainId);
+            }
         }
         sweepSensor.removeTrain(trainId);
     }
@@ -862,7 +1811,9 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
     @Override
     public void clearAll() {
         for (TrainCircuitSlot slot : slots.values()) {
-            tapStrategy.cleanup(slot.tapState);
+            for (PantoSlot p : slot.pantoSlots) {
+                tapStrategy.cleanup(p.tapState);
+            }
         }
         slots.clear();
         sweepSensor.clearAll();

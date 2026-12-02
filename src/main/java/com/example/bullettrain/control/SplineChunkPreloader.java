@@ -1,6 +1,7 @@
 package com.example.bullettrain.control;
 
 import com.example.bullettrain.config.Phase0aConfig;
+import com.example.bullettrain.config.Phase1Config;
 import com.simibubi.create.content.trains.graph.TrackGraph;
 import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
 import dev.ryanhcode.sable.sublevel.system.ticket.PhysicsChunkTicketManager;
@@ -83,8 +84,41 @@ public final class SplineChunkPreloader {
             int tier1ChunkCount,
             int tier2ChunkCount,
             boolean permitFrozen,
-            boolean budgetCapped
+            boolean budgetCapped,
+            boolean allCarsTier1Covered,
+            int stickyPermitRevokedCount,
+            double effectiveLookaheadBlocks
     ) {
+        public PreloadSnapshot(
+                double dReady,
+                double permitEndS,
+                int effectiveLoadedChunks,
+                int baselineLoadedChunks,
+                int hsrAddedChunks,
+                int tier1EffectiveChunks,
+                int tier2EffectiveChunks,
+                int tier1ChunkCount,
+                int tier2ChunkCount,
+                boolean permitFrozen,
+                boolean budgetCapped
+        ) {
+            this(
+                    dReady,
+                    permitEndS,
+                    effectiveLoadedChunks,
+                    baselineLoadedChunks,
+                    hsrAddedChunks,
+                    tier1EffectiveChunks,
+                    tier2EffectiveChunks,
+                    tier1ChunkCount,
+                    tier2ChunkCount,
+                    permitFrozen,
+                    budgetCapped,
+                    true,
+                    0,
+                    Phase0aConfig.maxForwardLookaheadBlocks()
+            );
+        }
     }
 
     private static final class TrainPreloadState {
@@ -264,7 +298,7 @@ public final class SplineChunkPreloader {
     }
 
     /**
-     * Main-thread per-tick update (called exclusively from {@code LevelTickEvent.Post}).
+     * Main-thread per-tick update (single-car compatibility wrapper; called exclusively from {@code LevelTickEvent.Post}).
      */
     public PreloadSnapshot update(
             ServerLevel level,
@@ -272,6 +306,26 @@ public final class SplineChunkPreloader {
             TrackCursor cursor,
             long currentTick,
             boolean isStopped
+    ) {
+        BoundingBox3dc singleBox = cursor.lastOccupiedWorldBox();
+        List<BoundingBox3dc> boxes = singleBox != null ? List.of(singleBox) : List.of();
+        return update(level, trainId, cursor, boxes, currentTick, isStopped, 0.0, 0.0);
+    }
+
+    /**
+     * Main-thread per-tick update supporting full multi-car consist Tier 1 occupancy and Stage 1A 3-point chunk
+     * budget compression (Tier 1 {@code margin=0}, speed-scaled dynamic lookahead, and shortened trailing release
+     * while strictly upholding Sticky Permit and post-stop full-consist Tier 1 retention).
+     */
+    public PreloadSnapshot update(
+            ServerLevel level,
+            UUID trainId,
+            TrackCursor cursor,
+            List<BoundingBox3dc> occupiedCarWorldBoxes,
+            long currentTick,
+            boolean isStopped,
+            double speedBps,
+            double launchSpeedHintBps
     ) {
         ResourceKey<Level> dim = level.dimension();
         TrainPreloadState state = trainStates.computeIfAbsent(trainId, id -> new TrainPreloadState(id, dim));
@@ -288,10 +342,17 @@ public final class SplineChunkPreloader {
         }
 
         ServerChunkCache chunkSource = level.getChunkSource();
+        boolean optimizeChunks = Phase1Config.chunkOptimizationEnabled();
 
-        // 1. Update Tier 1 (Carriage Occupancy + safety margin).
+        // 1. Update Tier 1 (FULL Consist Occupancy across all carriages + bogeys).
         //    NEVER released after full stop; NEVER blocked by globalBudgetCap.
-        LongSet desiredTier1 = computeTier1Chunks(cursor);
+        List<BoundingBox3dc> effectiveBoxes = !occupiedCarWorldBoxes.isEmpty()
+                ? occupiedCarWorldBoxes
+                : (cursor.lastOccupiedWorldBox() != null ? List.of(cursor.lastOccupiedWorldBox()) : List.of());
+        int tier1Margin = optimizeChunks
+                ? Phase1Config.optimizedTier1MarginChunks()
+                : Phase0aConfig.tier1SafetyMarginChunks();
+        LongSet desiredTier1 = computeTier1Chunks(effectiveBoxes, tier1Margin);
         if (!desiredTier1.isEmpty()) {
             // Add missing Tier 1 chunks first so coverage never dips
             LongIterator addIt = desiredTier1.iterator();
@@ -301,7 +362,7 @@ public final class SplineChunkPreloader {
                     addRegionTicketAndAccount(chunkSource, dim, trainId, TIER_1_OCCUPANCY, TIER_1_TICKET_DISTANCE, chunkLong);
                 }
             }
-            // Release Tier 1 chunks that the moving carriage has completely vacated (kept intact when stopped)
+            // Release Tier 1 chunks that the moving consist has completely vacated (kept 100% intact when stopped)
             if (!isStopped) {
                 LongIterator oldIt = state.tier1Chunks.iterator();
                 while (oldIt.hasNext()) {
@@ -313,24 +374,32 @@ public final class SplineChunkPreloader {
                 }
             }
         }
+        boolean allCarsTier1Covered = verifyExactCarOccupancyCovered(effectiveBoxes, state.tier1Chunks);
 
-        // 2. Collect ordered forward chunks along the straight TrackGraph corridor
-        double maxLookahead = Phase0aConfig.maxForwardLookaheadBlocks();
+        // 2. Collect ordered forward chunks along the TrackGraph corridor using speed-scaled dynamic lookahead
+        double maxLookahead = computeEffectiveLookaheadBlocks(optimizeChunks, speedBps, launchSpeedHintBps);
         List<Long> orderedForwardChunks = collectForwardCorridorChunks(cursor, maxLookahead);
         LongSet forwardSet = new LongOpenHashSet(orderedForwardChunks);
 
-        // 3. Sticky Permit preservation & trailing release (ONLY for chunks cleared behind carriage tail)
-        int trailingDelay = Phase0aConfig.permitTrailingReleaseDelayTicks();
+        // 3. Sticky Permit preservation & trailing release (ONLY for chunks strictly cleared behind consist tail)
+        int trailingDelay = optimizeChunks
+                ? Phase1Config.trailingReleaseMinTicks()
+                : Phase0aConfig.permitTrailingReleaseDelayTicks();
+        double trailingMinDist = optimizeChunks
+                ? Phase1Config.trailingReleaseMinDistanceBlocks()
+                : 0.0;
         List<Long> toRelease = new ArrayList<>();
         for (var entry : state.tier2StickyChunks.long2LongEntrySet()) {
             long chunkLong = entry.getLongKey();
             if (forwardSet.contains(chunkLong) || state.tier1Chunks.contains(chunkLong)) {
                 entry.setValue(currentTick);
             } else if (!isStopped && !state.permitFrozen) {
-                // Chunk is strictly behind carriage tail and carriage is moving: release after grace period
+                // Chunk is strictly behind consist tail and consist is moving: release only after grace period & clearance
                 long lastRelevant = entry.getLongValue();
                 if (currentTick - lastRelevant >= trailingDelay) {
-                    toRelease.add(chunkLong);
+                    if (trailingMinDist <= 0.0 || isChunkClearBehindConsist(chunkLong, effectiveBoxes, trailingMinDist)) {
+                        toRelease.add(chunkLong);
+                    }
                 }
             }
         }
@@ -371,7 +440,8 @@ public final class SplineChunkPreloader {
         }
 
         // 6. Measure continuous ready permitted distance d_ready from physical nose
-        double rawDReady = computeContinuousReadyDistance(level, dim, cursor, state, currentTick, maxLookahead);
+        double measureLimit = Math.max(maxLookahead, Phase0aConfig.maxForwardLookaheadBlocks());
+        double rawDReady = computeContinuousReadyDistance(level, dim, cursor, state, currentTick, measureLimit);
         double tipS = cursor.tipS();
         double rawPermitEndS = tipS + rawDReady;
 
@@ -403,7 +473,10 @@ public final class SplineChunkPreloader {
                 state.tier1Chunks.size(),
                 state.tier2StickyChunks.size(),
                 state.permitFrozen,
-                state.lastBudgetCapped
+                state.lastBudgetCapped,
+                allCarsTier1Covered,
+                0, // Sticky Permits are structurally never revoked due to budget cap or freeze
+                maxLookahead
         );
     }
 
@@ -442,11 +515,39 @@ public final class SplineChunkPreloader {
         chunkReadySinceTicks.clear();
     }
 
-    private LongSet computeTier1Chunks(TrackCursor cursor) {
+    private static double computeEffectiveLookaheadBlocks(
+            boolean optimizeChunks,
+            double speedBps,
+            double launchSpeedHintBps
+    ) {
+        if (!optimizeChunks) {
+            return Phase0aConfig.maxForwardLookaheadBlocks();
+        }
+        double vRef = Math.max(Math.max(0.0, speedBps), Math.max(0.0, launchSpeedHintBps));
+        double bMin = Phase0aConfig.bMin();
+        double tau = Phase0aConfig.tau();
+        double aDelay = Phase0aConfig.residualAccelDuringDelay();
+        double marginM = Phase0aConfig.marginM();
+
+        double vBrake = vRef + aDelay * tau;
+        double dDelay = vRef * tau + 0.5 * aDelay * tau * tau;
+        double dStop = dDelay + (vBrake * vBrake) / (2.0 * bMin) + marginM;
+
+        double target = dStop + Phase1Config.dynamicLookaheadBufferBlocks();
+        double minBlocks = Phase1Config.dynamicLookaheadMinBlocks();
+        double maxBlocks = Math.min(Phase1Config.dynamicLookaheadMaxBlocks(), Phase0aConfig.maxForwardLookaheadBlocks());
+        if (maxBlocks < minBlocks) {
+            maxBlocks = minBlocks;
+        }
+        return Mth.clamp(target, minBlocks, maxBlocks);
+    }
+
+    private static LongSet computeTier1Chunks(List<BoundingBox3dc> boxes, int margin) {
         LongSet chunks = new LongOpenHashSet();
-        BoundingBox3dc bb = cursor.lastOccupiedWorldBox();
-        int margin = Phase0aConfig.tier1SafetyMarginChunks();
-        if (bb != null) {
+        for (BoundingBox3dc bb : boxes) {
+            if (bb == null) {
+                continue;
+            }
             int minCx = (Mth.floor(bb.minX()) >> 4) - margin;
             int maxCx = (Mth.floor(bb.maxX()) >> 4) + margin;
             int minCz = (Mth.floor(bb.minZ()) >> 4) - margin;
@@ -458,6 +559,63 @@ public final class SplineChunkPreloader {
             }
         }
         return chunks;
+    }
+
+    private static boolean verifyExactCarOccupancyCovered(List<BoundingBox3dc> boxes, LongSet activeTier1) {
+        if (boxes.isEmpty()) {
+            return true;
+        }
+        for (BoundingBox3dc bb : boxes) {
+            if (bb == null) {
+                continue;
+            }
+            int minCx = Mth.floor(bb.minX()) >> 4;
+            int maxCx = Mth.floor(bb.maxX()) >> 4;
+            int minCz = Mth.floor(bb.minZ()) >> 4;
+            int maxCz = Mth.floor(bb.maxZ()) >> 4;
+            for (int cx = minCx; cx <= maxCx; cx++) {
+                for (int cz = minCz; cz <= maxCz; cz++) {
+                    if (!activeTier1.contains(ChunkPos.asLong(cx, cz))) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean isChunkClearBehindConsist(
+            long chunkLong,
+            List<BoundingBox3dc> carBoxes,
+            double minClearanceBlocks
+    ) {
+        if (carBoxes.isEmpty()) {
+            return true;
+        }
+        double chunkCenterX = (ChunkPos.getX(chunkLong) << 4) + 8.0;
+        double chunkCenterZ = (ChunkPos.getZ(chunkLong) << 4) + 8.0;
+        double minClearSqr = minClearanceBlocks * minClearanceBlocks;
+        for (BoundingBox3dc bb : carBoxes) {
+            if (bb == null) {
+                continue;
+            }
+            double dx = 0.0;
+            if (chunkCenterX < bb.minX()) {
+                dx = bb.minX() - chunkCenterX;
+            } else if (chunkCenterX > bb.maxX()) {
+                dx = chunkCenterX - bb.maxX();
+            }
+            double dz = 0.0;
+            if (chunkCenterZ < bb.minZ()) {
+                dz = bb.minZ() - chunkCenterZ;
+            } else if (chunkCenterZ > bb.maxZ()) {
+                dz = chunkCenterZ - bb.maxZ();
+            }
+            if ((dx * dx + dz * dz) < minClearSqr) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private List<Long> collectForwardCorridorChunks(TrackCursor cursor, double maxDistance) {
