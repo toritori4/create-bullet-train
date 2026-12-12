@@ -2,11 +2,10 @@
 """
 Phase 1 Automated Log Verifier for Create : Bullet Train (`bullet_train`).
 
-Validates Stage 1A 41-column CSV telemetry logs produced by Phase1aTelemetryLogger under
-`run/logs/bullet_train/phase1a/<test_id>_run<N>.csv` (and server `latest.log`) against all
-quantitative PASS / FAIL / INCONCLUSIVE criteria defined in `docs/phase1-instructions.md`.
-
-(Stage 1B verification gates will be appended cleanly when Stage 1B begins.)
+Validates BOTH Stage 1A (41-column CSV logs under `run/logs/bullet_train/phase1a/`) and
+Stage 1B (43-column CSV logs under `run/logs/bullet_train/phase1b/`) plus Dedicated Server
+`latest.log` against all quantitative PASS / FAIL / INCONCLUSIVE criteria defined in
+`docs/phase1-instructions.md`.
 
 Exit codes:
   0 -> PASS
@@ -72,6 +71,59 @@ EXPECTED_STAGE1A_COLUMNS = [
     "tick_ms",
     "bench_tag",
 ]
+
+EXPECTED_STAGE1B_COLUMNS = [
+    "obs_tick",
+    "apply_tick",
+    "cmd_id",
+    "cmd_gen",
+    "cmd_status",
+    "consist_cars",
+    "speed_bps",
+    "tip_s",
+    "permit_end_s",
+    "d_ready",
+    "env_v",
+    "effective_speed_limit_bps",
+    "speed_limit_reason",
+    "applied_traction",
+    "applied_brake",
+    "effective_decel_bps2",
+    "bogey_tier",
+    "on_high_speed_slab",
+    "signed_curvature",
+    "effective_radius_b",
+    "cant_rad",
+    "cant_slope_rad_per_b",
+    "transition_length_b",
+    "boundary_cant_jump_rad",
+    "edge_boundary_crossed",
+    "on_turnout_zone",
+    "on_intersection",
+    "turnout_speed_limit_bps",
+    "roll_rate_speed_limit_bps",
+    "curve_speed_limit_bps",
+    "tilt_target_rad",
+    "tilt_actual_rad",
+    "tilt_lag_rad",
+    "comfort_lat_accel",
+    "derail_tilt_factor",
+    "comfort_tilt_factor",
+    "hunting_warning",
+    "hunting_amplitude_rad",
+    "hunting_speed_cap_bps",
+    "one_hop_recalc_count",
+    "effective_loaded_chunks",
+    "tick_ms",
+    "bench_tag",
+]
+
+VALID_BOGEY_TIERS = {"standard", "high_speed", "passive_tilting", "active_tilting"}
+MAX_BOUNDARY_CANT_JUMP_RAD = 0.015  # ~0.86 deg continuity tolerance across 1-tick sample step
+TURNOUT_CANT_ZERO_EPS_RAD = 1e-3
+TURNOUT_SPEED_TOLERANCE_BPS = 1.5
+ROLL_RATE_SPEED_TOLERANCE_BPS = 1.5
+HUNTING_THRESHOLD_BPS = 56.0
 
 VALID_PANTO_STATES = {"DISCONNECTED", "SWITCHING_BREAK", "CONNECTING", "ENERGIZED"}
 VALID_BREAKER_MODES = {"auto", "open", "close"}
@@ -1157,6 +1209,612 @@ def _populate_clean_stage1a_suite(base_dir: Path) -> Path:
     return srv_log
 
 
+# =============================================================================
+# Stage 1B Data Model, CSV Loader, and Gates (1B-T1, 1B-T2, 1B-T3)
+# =============================================================================
+
+
+@dataclass(frozen=True)
+class Phase1bRow:
+    obs_tick: int
+    apply_tick: int
+    cmd_id: int
+    cmd_gen: int
+    cmd_status: str
+    consist_cars: int
+    speed_bps: float
+    tip_s: float
+    permit_end_s: float
+    d_ready: float
+    env_v: float
+    effective_speed_limit_bps: float
+    speed_limit_reason: str
+    applied_traction: float
+    applied_brake: float
+    effective_decel_bps2: float
+    bogey_tier: str
+    on_high_speed_slab: bool
+    signed_curvature: float
+    effective_radius_b: float
+    cant_rad: float
+    cant_slope_rad_per_b: float
+    transition_length_b: float
+    boundary_cant_jump_rad: float
+    edge_boundary_crossed: bool
+    on_turnout_zone: bool
+    on_intersection: bool
+    turnout_speed_limit_bps: float
+    roll_rate_speed_limit_bps: float
+    curve_speed_limit_bps: float
+    tilt_target_rad: float
+    tilt_actual_rad: float
+    tilt_lag_rad: float
+    comfort_lat_accel: float
+    derail_tilt_factor: float
+    comfort_tilt_factor: float
+    hunting_warning: bool
+    hunting_amplitude_rad: float
+    hunting_speed_cap_bps: float
+    one_hop_recalc_count: int
+    effective_loaded_chunks: int
+    tick_ms: float
+    bench_tag: str
+
+
+def load_stage1b_csv(path: Path) -> tuple[list[Phase1bRow], list[str]]:
+    errors: list[str] = []
+    rows: list[Phase1bRow] = []
+    with path.open("r", encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        if reader.fieldnames != EXPECTED_STAGE1B_COLUMNS:
+            errors.append(
+                f"{path.name}: header mismatch (got {len(reader.fieldnames or [])} cols, expected {len(EXPECTED_STAGE1B_COLUMNS)})"
+            )
+            return rows, errors
+        for idx, raw in enumerate(reader, start=2):
+            try:
+                tier = raw["bogey_tier"].strip().lower()
+                if tier not in VALID_BOGEY_TIERS:
+                    errors.append(f"{path.name}:{idx}: invalid bogey_tier '{tier}'")
+                    continue
+                rows.append(
+                    Phase1bRow(
+                        obs_tick=int(raw["obs_tick"]),
+                        apply_tick=int(raw["apply_tick"]),
+                        cmd_id=int(raw["cmd_id"]),
+                        cmd_gen=int(raw["cmd_gen"]),
+                        cmd_status=raw["cmd_status"].strip(),
+                        consist_cars=int(raw["consist_cars"]),
+                        speed_bps=float(raw["speed_bps"]),
+                        tip_s=float(raw["tip_s"]),
+                        permit_end_s=float(raw["permit_end_s"]),
+                        d_ready=float(raw["d_ready"]),
+                        env_v=float(raw["env_v"]),
+                        effective_speed_limit_bps=float(raw["effective_speed_limit_bps"]),
+                        speed_limit_reason=raw["speed_limit_reason"].strip(),
+                        applied_traction=float(raw["applied_traction"]),
+                        applied_brake=float(raw["applied_brake"]),
+                        effective_decel_bps2=float(raw["effective_decel_bps2"]),
+                        bogey_tier=tier,
+                        on_high_speed_slab=_parse_bool(raw["on_high_speed_slab"]),
+                        signed_curvature=float(raw["signed_curvature"]),
+                        effective_radius_b=float(raw["effective_radius_b"]),
+                        cant_rad=float(raw["cant_rad"]),
+                        cant_slope_rad_per_b=float(raw["cant_slope_rad_per_b"]),
+                        transition_length_b=float(raw["transition_length_b"]),
+                        boundary_cant_jump_rad=float(raw["boundary_cant_jump_rad"]),
+                        edge_boundary_crossed=_parse_bool(raw["edge_boundary_crossed"]),
+                        on_turnout_zone=_parse_bool(raw["on_turnout_zone"]),
+                        on_intersection=_parse_bool(raw["on_intersection"]),
+                        turnout_speed_limit_bps=float(raw["turnout_speed_limit_bps"]),
+                        roll_rate_speed_limit_bps=float(raw["roll_rate_speed_limit_bps"]),
+                        curve_speed_limit_bps=float(raw["curve_speed_limit_bps"]),
+                        tilt_target_rad=float(raw["tilt_target_rad"]),
+                        tilt_actual_rad=float(raw["tilt_actual_rad"]),
+                        tilt_lag_rad=float(raw["tilt_lag_rad"]),
+                        comfort_lat_accel=float(raw["comfort_lat_accel"]),
+                        derail_tilt_factor=float(raw["derail_tilt_factor"]),
+                        comfort_tilt_factor=float(raw["comfort_tilt_factor"]),
+                        hunting_warning=_parse_bool(raw["hunting_warning"]),
+                        hunting_amplitude_rad=float(raw["hunting_amplitude_rad"]),
+                        hunting_speed_cap_bps=float(raw["hunting_speed_cap_bps"]),
+                        one_hop_recalc_count=int(raw["one_hop_recalc_count"]),
+                        effective_loaded_chunks=int(raw["effective_loaded_chunks"]),
+                        tick_ms=float(raw["tick_ms"]),
+                        bench_tag=raw["bench_tag"].strip(),
+                    )
+                )
+            except Exception as ex:
+                errors.append(f"{path.name}:{idx}: parse error ({ex})")
+    return rows, errors
+
+
+def _check_stage1b_common(name: str, rows: list[Phase1bRow], params: Phase1Params, res: ScenarioResult) -> None:
+    if not rows:
+        res.inconclusives.append(f"{name}: CSV has 0 rows")
+        return
+    for r in rows:
+        if r.tip_s > r.permit_end_s + EPS:
+            res.fails.append(f"{name} tick {r.apply_tick}: tip_s={r.tip_s:.3f} > permit_end_s={r.permit_end_s:.3f}")
+            break
+    for r in rows:
+        if r.effective_loaded_chunks > params.max_effective_chunks:
+            res.fails.append(
+                f"{name} tick {r.apply_tick}: effective_loaded_chunks={r.effective_loaded_chunks} > {params.max_effective_chunks}"
+            )
+            break
+    for r in rows:
+        if r.tick_ms > params.max_tick_spike_ms:
+            res.fails.append(f"{name} tick {r.apply_tick}: tick_ms={r.tick_ms:.2f} > {params.max_tick_spike_ms:.1f}")
+            break
+
+
+def _finalize_result(res: ScenarioResult) -> ScenarioResult:
+    if res.fails:
+        res.verdict = "FAIL"
+    elif res.inconclusives:
+        res.verdict = "INCONCLUSIVE"
+    else:
+        res.verdict = "PASS"
+    return res
+
+
+def verify_1b_t1(files: list[Path], params: Phase1Params) -> ScenarioResult:
+    """1B-T1: Continuous cant across multi-edge grand curve + turnout zero-cant & speed limit + 1-hop recalc (>= 3 runs)."""
+    res = ScenarioResult("1B-T1", "PASS", runs_found=len(files))
+    if len(files) < 3:
+        res.inconclusives.append(f"need >= 3 runs for 1B-T1, found {len(files)}")
+        return _finalize_result(res)
+
+    max_boundary_jump = 0.0
+    boundary_crossings = 0
+    turnout_ticks = 0
+    max_turnout_cant = 0.0
+    max_turnout_speed = 0.0
+    max_one_hop = 0
+
+    for path in files:
+        rows, errs = load_stage1b_csv(path)
+        res.fails.extend(errs)
+        _check_stage1b_common(path.name, rows, params, res)
+        if not rows:
+            continue
+
+        canted_ticks = 0
+        run_crossings = 0
+        run_turnout_ticks = 0
+        for r in rows:
+            max_one_hop = max(max_one_hop, r.one_hop_recalc_count)
+            if abs(r.cant_rad) > 0.05:
+                canted_ticks += 1
+            if r.edge_boundary_crossed and abs(r.cant_rad) > 0.02:
+                run_crossings += 1
+                boundary_crossings += 1
+                max_boundary_jump = max(max_boundary_jump, r.boundary_cant_jump_rad)
+                if r.boundary_cant_jump_rad > MAX_BOUNDARY_CANT_JUMP_RAD:
+                    res.fails.append(
+                        f"{path.name} tick {r.apply_tick}: curve boundary cant discontinuity "
+                        f"jump={r.boundary_cant_jump_rad:.5f} rad > {MAX_BOUNDARY_CANT_JUMP_RAD:.3f} rad"
+                    )
+            if r.on_turnout_zone or r.on_intersection:
+                run_turnout_ticks += 1
+                turnout_ticks += 1
+                max_turnout_cant = max(max_turnout_cant, abs(r.cant_rad))
+                max_turnout_speed = max(max_turnout_speed, r.speed_bps)
+                if abs(r.cant_rad) > TURNOUT_CANT_ZERO_EPS_RAD:
+                    res.fails.append(
+                        f"{path.name} tick {r.apply_tick}: non-zero cant {r.cant_rad:.5f} rad on turnout/intersection"
+                    )
+                if r.turnout_speed_limit_bps >= 900.0:
+                    res.fails.append(f"{path.name} tick {r.apply_tick}: turnout speed limit not enforced")
+                elif r.speed_bps > r.turnout_speed_limit_bps + TURNOUT_SPEED_TOLERANCE_BPS:
+                    res.fails.append(
+                        f"{path.name} tick {r.apply_tick}: turnout speed violation "
+                        f"{r.speed_bps:.2f} > {r.turnout_speed_limit_bps:.2f} + {TURNOUT_SPEED_TOLERANCE_BPS}"
+                    )
+        if canted_ticks == 0:
+            res.inconclusives.append(f"{path.name}: no canted curve ticks observed")
+        if run_crossings == 0:
+            res.inconclusives.append(f"{path.name}: no canted curve edge-boundary crossings observed")
+        if run_turnout_ticks == 0:
+            res.inconclusives.append(f"{path.name}: no turnout/intersection ticks observed")
+
+    if max_one_hop <= 0:
+        res.fails.append("1-hop recalculation count never incremented (one_hop_recalc_count == 0)")
+
+    res.metrics = {
+        "runs": len(files),
+        "canted_boundary_crossings": boundary_crossings,
+        "max_boundary_cant_jump_rad": round(max_boundary_jump, 6),
+        "turnout_ticks": turnout_ticks,
+        "max_turnout_cant_rad": round(max_turnout_cant, 6),
+        "max_turnout_speed_bps": round(max_turnout_speed, 3),
+        "one_hop_recalc_count": max_one_hop,
+    }
+    return _finalize_result(res)
+
+
+def verify_1b_t2(long_files: list[Path], short_files: list[Path], params: Phase1Params) -> ScenarioResult:
+    """1B-T2: Roll-rate speed limit comparison (long L_t vs short L_t, >= 3 runs each)."""
+    res = ScenarioResult("1B-T2", "PASS", runs_found=len(long_files) + len(short_files))
+    if len(long_files) < 3 or len(short_files) < 3:
+        res.inconclusives.append(
+            f"need >= 3 long-L_t runs and >= 3 short-L_t runs for 1B-T2 (found long={len(long_files)}, short={len(short_files)})"
+        )
+        return _finalize_result(res)
+
+    def analyze_group(files: list[Path], label: str) -> tuple[list[float], list[float], list[float]]:
+        lts: list[float] = []
+        roll_lims: list[float] = []
+        peak_curve_speeds: list[float] = []
+        for path in files:
+            rows, errs = load_stage1b_csv(path)
+            res.fails.extend(errs)
+            _check_stage1b_common(path.name, rows, params, res)
+            if not rows:
+                continue
+            trans_rows = [r for r in rows if abs(r.cant_slope_rad_per_b) > 1e-4 and r.roll_rate_speed_limit_bps < 900.0]
+            if not trans_rows:
+                res.inconclusives.append(f"{path.name} ({label}): no roll-rate transition ticks observed")
+                continue
+            lts.append(statistics.mean(r.transition_length_b for r in trans_rows))
+            min_lim = min(r.roll_rate_speed_limit_bps for r in trans_rows)
+            roll_lims.append(min_lim)
+            peak_v = max(r.speed_bps for r in trans_rows)
+            peak_curve_speeds.append(peak_v)
+            for r in trans_rows:
+                if r.speed_bps > r.roll_rate_speed_limit_bps + ROLL_RATE_SPEED_TOLERANCE_BPS:
+                    res.fails.append(
+                        f"{path.name} tick {r.apply_tick}: speed {r.speed_bps:.2f} exceeded roll-rate limit "
+                        f"{r.roll_rate_speed_limit_bps:.2f} (+{ROLL_RATE_SPEED_TOLERANCE_BPS})"
+                    )
+                    break
+        return lts, roll_lims, peak_curve_speeds
+
+    long_lt, long_lim, long_v = analyze_group(long_files, "long")
+    short_lt, short_lim, short_v = analyze_group(short_files, "short")
+
+    if long_lt and short_lt and long_lim and short_lim:
+        mean_long_lt = statistics.mean(long_lt)
+        mean_short_lt = statistics.mean(short_lt)
+        mean_long_lim = statistics.mean(long_lim)
+        mean_short_lim = statistics.mean(short_lim)
+        mean_long_v = statistics.mean(long_v)
+        mean_short_v = statistics.mean(short_v)
+
+        if mean_short_lt >= mean_long_lt:
+            res.fails.append(f"short L_t ({mean_short_lt:.2f}) is not shorter than long L_t ({mean_long_lt:.2f})")
+        if mean_short_lim >= mean_long_lim * 0.85:
+            res.fails.append(
+                f"short L_t roll-rate speed limit ({mean_short_lim:.2f}) did not drop meaningfully below long L_t ({mean_long_lim:.2f})"
+            )
+        if mean_short_v >= mean_long_v:
+            res.fails.append(
+                f"short L_t transition speed ({mean_short_v:.2f}) did not drop below long L_t ({mean_long_v:.2f})"
+            )
+
+        res.metrics = {
+            "long_runs": len(long_files),
+            "short_runs": len(short_files),
+            "mean_long_lt_b": round(mean_long_lt, 2),
+            "mean_short_lt_b": round(mean_short_lt, 2),
+            "mean_long_roll_limit_bps": round(mean_long_lim, 3),
+            "mean_short_roll_limit_bps": round(mean_short_lim, 3),
+            "mean_long_peak_trans_speed_bps": round(mean_long_v, 3),
+            "mean_short_peak_trans_speed_bps": round(mean_short_v, 3),
+        }
+    return _finalize_result(res)
+
+
+def verify_1b_t3(
+    std_files: list[Path],
+    passive_files: list[Path],
+    active_files: list[Path],
+    hunting_files: list[Path],
+    params: Phase1Params,
+) -> ScenarioResult:
+    """1B-T3: Standard vs Passive vs Active Lookahead tilting bogey curve limits + lag + >56 b/s hunting ceiling."""
+    total_runs = len(std_files) + len(passive_files) + len(active_files) + len(hunting_files)
+    res = ScenarioResult("1B-T3", "PASS", runs_found=total_runs)
+    if len(std_files) < 3 or len(passive_files) < 3 or len(active_files) < 3 or len(hunting_files) < 3:
+        res.inconclusives.append(
+            f"need >= 3 runs each for std/passive/active/hunting "
+            f"(found std={len(std_files)}, passive={len(passive_files)}, active={len(active_files)}, hunting={len(hunting_files)})"
+        )
+        return _finalize_result(res)
+
+    def analyze_curve_tier(files: list[Path], expected_tier: str) -> tuple[list[float], list[float], list[float], list[float]]:
+        curve_lims: list[float] = []
+        lags: list[float] = []
+        comforts: list[float] = []
+        derail_factors: list[float] = []
+        for path in files:
+            rows, errs = load_stage1b_csv(path)
+            res.fails.extend(errs)
+            _check_stage1b_common(path.name, rows, params, res)
+            if not rows:
+                continue
+            curve_rows = [r for r in rows if abs(r.signed_curvature) > 1e-3 and r.curve_speed_limit_bps < 900.0]
+            if not curve_rows:
+                res.inconclusives.append(f"{path.name}: no curved-track rows observed")
+                continue
+            if any(r.bogey_tier != expected_tier for r in curve_rows):
+                res.fails.append(f"{path.name}: unexpected bogey_tier (expected {expected_tier})")
+            curve_lims.append(min(r.curve_speed_limit_bps for r in curve_rows))
+            lags.append(statistics.mean(r.tilt_lag_rad for r in curve_rows))
+            comforts.append(statistics.mean(abs(r.comfort_lat_accel) for r in curve_rows))
+            derail_factors.append(curve_rows[0].derail_tilt_factor)
+            if expected_tier != "standard":
+                if abs(curve_rows[0].comfort_tilt_factor - curve_rows[0].derail_tilt_factor) < 0.05:
+                    res.fails.append(f"{path.name}: comfortTiltFactor and derailTiltFactor are not separated")
+        return curve_lims, lags, comforts, derail_factors
+
+    std_lim, _, std_comf, std_df = analyze_curve_tier(std_files, "standard")
+    pas_lim, pas_lag, pas_comf, pas_df = analyze_curve_tier(passive_files, "passive_tilting")
+    act_lim, act_lag, act_comf, act_df = analyze_curve_tier(active_files, "active_tilting")
+
+    hunting_warn_ticks = 0
+    max_hunting_amp = 0.0
+    max_hunting_speed = 0.0
+    for path in hunting_files:
+        rows, errs = load_stage1b_csv(path)
+        res.fails.extend(errs)
+        _check_stage1b_common(path.name, rows, params, res)
+        if not rows:
+            continue
+        run_hunt = [r for r in rows if r.hunting_warning]
+        hunting_warn_ticks += len(run_hunt)
+        if not run_hunt:
+            res.fails.append(f"{path.name}: tilting bogey hunting_warning never activated above {HUNTING_THRESHOLD_BPS} b/s")
+            continue
+        for r in run_hunt:
+            max_hunting_amp = max(max_hunting_amp, r.hunting_amplitude_rad)
+            max_hunting_speed = max(max_hunting_speed, r.speed_bps)
+            if r.hunting_amplitude_rad <= 0.0:
+                res.fails.append(f"{path.name} tick {r.apply_tick}: hunting_warning=true but hunting_amplitude_rad<=0")
+                break
+            if r.hunting_speed_cap_bps > HUNTING_THRESHOLD_BPS + 2.0:
+                res.fails.append(
+                    f"{path.name} tick {r.apply_tick}: hunting_speed_cap_bps={r.hunting_speed_cap_bps:.2f} too high"
+                )
+                break
+        peak_v = max(r.speed_bps for r in rows)
+        if peak_v > HUNTING_THRESHOLD_BPS + 4.0:
+            res.fails.append(f"{path.name}: tilting bogey speed {peak_v:.2f} escaped hunting ceiling ({HUNTING_THRESHOLD_BPS + 4.0:.1f})")
+
+    if std_lim and pas_lim and act_lim:
+        m_std = statistics.mean(std_lim)
+        m_pas = statistics.mean(pas_lim)
+        m_act = statistics.mean(act_lim)
+        m_pas_lag = statistics.mean(pas_lag)
+        m_act_lag = statistics.mean(act_lag)
+
+        if not (m_std < m_pas < m_act):
+            res.fails.append(
+                f"curve speed limit did not increase monotonically (std={m_std:.2f}, passive={m_pas:.2f}, active={m_act:.2f})"
+            )
+        if not (m_act_lag < m_pas_lag):
+            res.fails.append(
+                f"active lookahead tilt lag ({m_act_lag:.5f} rad) did not improve over passive ({m_pas_lag:.5f} rad)"
+            )
+        res.metrics = {
+            "std_curve_limit_bps": round(m_std, 3),
+            "passive_curve_limit_bps": round(m_pas, 3),
+            "active_curve_limit_bps": round(m_act, 3),
+            "passive_mean_tilt_lag_rad": round(m_pas_lag, 5),
+            "active_mean_tilt_lag_rad": round(m_act_lag, 5),
+            "passive_derail_factor": round(statistics.mean(pas_df), 3),
+            "active_derail_factor": round(statistics.mean(act_df), 3),
+            "hunting_warning_ticks": hunting_warn_ticks,
+            "max_hunting_amplitude_rad": round(max_hunting_amp, 5),
+            "max_hunting_speed_bps": round(max_hunting_speed, 3),
+        }
+    return _finalize_result(res)
+
+
+def verify_stage1b(
+    log_dir: Path,
+    params: Phase1Params,
+    server_log: Path | None = None,
+) -> tuple[str, list[ScenarioResult]]:
+    csv_files = sorted(log_dir.glob("*.csv")) if log_dir.exists() else []
+
+    def match(prefix: str) -> list[Path]:
+        return [p for p in csv_files if p.name.lower().startswith(prefix)]
+
+    results: list[ScenarioResult] = [
+        verify_1b_t1(match("1b_t1_"), params),
+        verify_1b_t2(match("1b_t2_long_"), match("1b_t2_short_"), params),
+        verify_1b_t3(
+            match("1b_t3_std_"),
+            match("1b_t3_passive_"),
+            match("1b_t3_active_"),
+            match("1b_t3_hunting_"),
+            params,
+        ),
+    ]
+    if server_log is not None:
+        results.append(evaluate_server_log(server_log))
+
+    verdicts = {r.verdict for r in results}
+    if "FAIL" in verdicts:
+        overall = "FAIL"
+    elif "INCONCLUSIVE" in verdicts:
+        overall = "INCONCLUSIVE"
+    else:
+        overall = "PASS"
+    return overall, results
+
+
+def _write_dummy_1b_csv(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=EXPECTED_STAGE1B_COLUMNS)
+        writer.writeheader()
+        for r in rows:
+            writer.writerow(r)
+
+
+def _base_1b_row(tick: int, **overrides: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "obs_tick": tick,
+        "apply_tick": tick + 1,
+        "cmd_id": tick + 10,
+        "cmd_gen": 1,
+        "cmd_status": "OK",
+        "consist_cars": 6,
+        "speed_bps": 40.0,
+        "tip_s": 100.0 + tick * 2.0,
+        "permit_end_s": 600.0,
+        "d_ready": 500.0 - tick * 2.0,
+        "env_v": 75.0,
+        "effective_speed_limit_bps": 48.0,
+        "speed_limit_reason": "curve",
+        "applied_traction": 1.0,
+        "applied_brake": 0.0,
+        "effective_decel_bps2": 0.0,
+        "bogey_tier": "high_speed",
+        "on_high_speed_slab": "true",
+        "signed_curvature": 0.016667,
+        "effective_radius_b": 60.0,
+        "cant_rad": 0.174533,
+        "cant_slope_rad_per_b": 0.0,
+        "transition_length_b": 32.0,
+        "boundary_cant_jump_rad": 0.0,
+        "edge_boundary_crossed": "false",
+        "on_turnout_zone": "false",
+        "on_intersection": "false",
+        "turnout_speed_limit_bps": 9999.0,
+        "roll_rate_speed_limit_bps": 61.1,
+        "curve_speed_limit_bps": 48.6,
+        "tilt_target_rad": 0.0,
+        "tilt_actual_rad": 0.0,
+        "tilt_lag_rad": 0.0,
+        "comfort_lat_accel": 0.9,
+        "derail_tilt_factor": 0.0,
+        "comfort_tilt_factor": 0.0,
+        "hunting_warning": "false",
+        "hunting_amplitude_rad": 0.0,
+        "hunting_speed_cap_bps": 9999.0,
+        "one_hop_recalc_count": 3,
+        "effective_loaded_chunks": 1750,
+        "tick_ms": 4.2,
+        "bench_tag": "cruise",
+    }
+    row.update(overrides)
+    return row
+
+
+def _build_valid_1b_t1_rows() -> list[dict[str, Any]]:
+    rows = []
+    for t in range(1, 21):
+        if t == 10:
+            rows.append(_base_1b_row(t, edge_boundary_crossed="true", boundary_cant_jump_rad=0.0005))
+        elif t >= 15:
+            rows.append(
+                _base_1b_row(
+                    t,
+                    speed_bps=21.2,
+                    effective_speed_limit_bps=22.0,
+                    speed_limit_reason="turnout",
+                    cant_rad=0.0,
+                    signed_curvature=0.0,
+                    on_turnout_zone="true",
+                    turnout_speed_limit_bps=22.0,
+                )
+            )
+        else:
+            rows.append(_base_1b_row(t))
+    return rows
+
+
+def _build_valid_1b_t2_rows(long_lt: bool) -> list[dict[str, Any]]:
+    lt = 32.0 if long_lt else 8.0
+    slope = 0.00818 if long_lt else 0.03272
+    roll_lim = 61.1 if long_lt else 15.3
+    speed = 46.0 if long_lt else 15.0
+    return [
+        _base_1b_row(
+            t,
+            transition_length_b=lt,
+            cant_slope_rad_per_b=slope,
+            roll_rate_speed_limit_bps=roll_lim,
+            effective_speed_limit_bps=min(48.6, roll_lim),
+            speed_limit_reason="roll_rate" if not long_lt else "curve",
+            speed_bps=speed,
+        )
+        for t in range(1, 16)
+    ]
+
+
+def _build_valid_1b_t3_curve_rows(tier: str) -> list[dict[str, Any]]:
+    cfg = {
+        "standard": (25.3, 0.0, 0.0, 0.0, 0.0, 2.0),
+        "passive_tilting": (29.5, 0.50, 0.85, 0.045, 0.095, 0.9),
+        "active_tilting": (33.1, 0.80, 0.95, 0.008, 0.140, 0.25),
+    }[tier]
+    c_lim, df, cf, lag, act_tilt, comfort = cfg
+    return [
+        _base_1b_row(
+            t,
+            bogey_tier=tier,
+            on_high_speed_slab="false",
+            signed_curvature=0.03125,
+            effective_radius_b=32.0,
+            cant_rad=0.0,
+            curve_speed_limit_bps=c_lim,
+            effective_speed_limit_bps=c_lim,
+            speed_bps=c_lim - 0.5,
+            derail_tilt_factor=df,
+            comfort_tilt_factor=cf,
+            tilt_target_rad=act_tilt + lag,
+            tilt_actual_rad=act_tilt,
+            tilt_lag_rad=lag,
+            comfort_lat_accel=comfort,
+        )
+        for t in range(1, 16)
+    ]
+
+
+def _build_valid_1b_t3_hunting_rows() -> list[dict[str, Any]]:
+    rows = []
+    for t in range(1, 16):
+        hunting = t >= 6
+        rows.append(
+            _base_1b_row(
+                t,
+                bogey_tier="passive_tilting",
+                on_high_speed_slab="false",
+                signed_curvature=0.0,
+                effective_radius_b=9999.0,
+                cant_rad=0.0,
+                speed_bps=56.4 if hunting else 50.0 + t,
+                effective_speed_limit_bps=56.5,
+                speed_limit_reason="hunting" if hunting else "none",
+                hunting_warning="true" if hunting else "false",
+                hunting_amplitude_rad=0.015 if hunting else 0.0,
+                hunting_speed_cap_bps=56.5,
+                derail_tilt_factor=0.50,
+                comfort_tilt_factor=0.85,
+            )
+        )
+    return rows
+
+
+def _populate_clean_stage1b_suite(base_dir: Path) -> Path:
+    for i in range(1, 4):
+        _write_dummy_1b_csv(base_dir / f"1b_t1_run{i}.csv", _build_valid_1b_t1_rows())
+        _write_dummy_1b_csv(base_dir / f"1b_t2_long_run{i}.csv", _build_valid_1b_t2_rows(True))
+        _write_dummy_1b_csv(base_dir / f"1b_t2_short_run{i}.csv", _build_valid_1b_t2_rows(False))
+        _write_dummy_1b_csv(base_dir / f"1b_t3_std_run{i}.csv", _build_valid_1b_t3_curve_rows("standard"))
+        _write_dummy_1b_csv(base_dir / f"1b_t3_passive_run{i}.csv", _build_valid_1b_t3_curve_rows("passive_tilting"))
+        _write_dummy_1b_csv(base_dir / f"1b_t3_active_run{i}.csv", _build_valid_1b_t3_curve_rows("active_tilting"))
+        _write_dummy_1b_csv(base_dir / f"1b_t3_hunting_run{i}.csv", _build_valid_1b_t3_hunting_rows())
+    srv_log = base_dir / "latest.log"
+    srv_log.write_text("[22:10:00] [Server thread/INFO]: [Phase1B] All Stage 1B tests completed cleanly.\n", encoding="utf-8")
+    return srv_log
+
+
 def run_self_test() -> int:
     params = Phase1Params()
     failures: list[str] = []
@@ -1304,19 +1962,107 @@ def run_self_test() -> int:
         verdict, res = verify_stage1a(d, params, server_log=srv)
         assert_case("fault_server_log_watchdog", "FAIL", verdict, res, "SERVER-LOG")
 
+    print("Running verify_phase1.py Stage 1B self-test suite...")
+
+    # Case 13: Full clean Stage 1B suite -> PASS
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        srv = _populate_clean_stage1b_suite(d)
+        verdict, res = verify_stage1b(d, params, server_log=srv)
+        assert_case("clean_full_stage1b_suite", "PASS", verdict, res)
+
+    # Case 14: 1B-T1 curve boundary cant jump (0-deg reset / step) -> FAIL
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        srv = _populate_clean_stage1b_suite(d)
+        bad = _build_valid_1b_t1_rows()
+        bad[9]["boundary_cant_jump_rad"] = 0.1745
+        _write_dummy_1b_csv(d / "1b_t1_run1.csv", bad)
+        verdict, res = verify_stage1b(d, params, server_log=srv)
+        assert_case("fault_1b_t1_boundary_cant_jump", "FAIL", verdict, res, "1B-T1")
+
+    # Case 15: 1B-T1 non-zero cant on turnout -> FAIL
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        srv = _populate_clean_stage1b_suite(d)
+        bad = _build_valid_1b_t1_rows()
+        bad[16]["cant_rad"] = 0.08
+        _write_dummy_1b_csv(d / "1b_t1_run2.csv", bad)
+        verdict, res = verify_stage1b(d, params, server_log=srv)
+        assert_case("fault_1b_t1_turnout_nonzero_cant", "FAIL", verdict, res, "1B-T1")
+
+    # Case 16: 1B-T1 turnout speed violation -> FAIL
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        srv = _populate_clean_stage1b_suite(d)
+        bad = _build_valid_1b_t1_rows()
+        bad[16]["speed_bps"] = 35.0
+        _write_dummy_1b_csv(d / "1b_t1_run3.csv", bad)
+        verdict, res = verify_stage1b(d, params, server_log=srv)
+        assert_case("fault_1b_t1_turnout_speed_violation", "FAIL", verdict, res, "1B-T1")
+
+    # Case 17: 1B-T2 short L_t speed exceeded roll-rate limit -> FAIL
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        srv = _populate_clean_stage1b_suite(d)
+        bad = _build_valid_1b_t2_rows(False)
+        bad[5]["speed_bps"] = 40.0
+        _write_dummy_1b_csv(d / "1b_t2_short_run1.csv", bad)
+        verdict, res = verify_stage1b(d, params, server_log=srv)
+        assert_case("fault_1b_t2_roll_rate_exceeded", "FAIL", verdict, res, "1B-T2")
+
+    # Case 18: 1B-T3 active tilting did not beat passive lag -> FAIL
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        srv = _populate_clean_stage1b_suite(d)
+        for i in range(1, 4):
+            bad = _build_valid_1b_t3_curve_rows("active_tilting")
+            for r in bad:
+                r["tilt_lag_rad"] = 0.06
+            _write_dummy_1b_csv(d / f"1b_t3_active_run{i}.csv", bad)
+        verdict, res = verify_stage1b(d, params, server_log=srv)
+        assert_case("fault_1b_t3_active_lag_not_improved", "FAIL", verdict, res, "1B-T3")
+
+    # Case 19: 1B-T3 tilting hunting warning never triggered -> FAIL
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        srv = _populate_clean_stage1b_suite(d)
+        bad = _build_valid_1b_t3_hunting_rows()
+        for r in bad:
+            r["hunting_warning"] = "false"
+        _write_dummy_1b_csv(d / "1b_t3_hunting_run1.csv", bad)
+        verdict, res = verify_stage1b(d, params, server_log=srv)
+        assert_case("fault_1b_t3_hunting_missing", "FAIL", verdict, res, "1B-T3")
+
+    # Case 20: 1B-T3 speed escaped tilting hunting cap -> FAIL
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        srv = _populate_clean_stage1b_suite(d)
+        bad = _build_valid_1b_t3_hunting_rows()
+        bad[8]["speed_bps"] = 68.0
+        _write_dummy_1b_csv(d / "1b_t3_hunting_run2.csv", bad)
+        verdict, res = verify_stage1b(d, params, server_log=srv)
+        assert_case("fault_1b_t3_hunting_cap_escaped", "FAIL", verdict, res, "1B-T3")
+
     total = checks_passed + len(failures)
     print(f"Self-test summary: {checks_passed}/{total} PASSED")
     return 0 if not failures else 1
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Create : Bullet Train Phase 1 (Stage 1A) Automated Log Verifier")
-    parser.add_argument("--stage", choices=("1a",), default="1a", help="Verification stage (default: 1a)")
+    parser = argparse.ArgumentParser(description="Create : Bullet Train Phase 1 (Stage 1A / 1B) Automated Log Verifier")
+    parser.add_argument("--stage", choices=("1a", "1b", "all"), default="1a", help="Verification stage (default: 1a)")
     parser.add_argument(
         "--log-dir",
         type=Path,
-        default=Path("run/logs/bullet_train/phase1a"),
-        help="Directory containing Stage 1A CSV logs",
+        default=None,
+        help="Directory containing Stage 1A/1B CSV logs (defaults to run/logs/bullet_train/phase1a or phase1b)",
+    )
+    parser.add_argument(
+        "--log-dir-1b",
+        type=Path,
+        default=Path("run/logs/bullet_train/phase1b"),
+        help="Stage 1B CSV log directory when --stage all is used",
     )
     parser.add_argument(
         "--server-log",
@@ -1341,7 +2087,21 @@ def main() -> int:
         return run_self_test()
 
     params = load_params(args.config_0a, args.config_0b, args.config_1, args)
-    overall, results = verify_stage1a(args.log_dir, params, server_log=args.server_log)
+    if args.stage == "1a":
+        log_dir = args.log_dir if args.log_dir is not None else Path("run/logs/bullet_train/phase1a")
+        overall, results = verify_stage1a(log_dir, params, server_log=args.server_log)
+    elif args.stage == "1b":
+        log_dir = args.log_dir if args.log_dir is not None else Path("run/logs/bullet_train/phase1b")
+        overall, results = verify_stage1b(log_dir, params, server_log=args.server_log)
+    else:
+        log_dir_1a = args.log_dir if args.log_dir is not None else Path("run/logs/bullet_train/phase1a")
+        log_dir_1b = args.log_dir_1b
+        log_dir = log_dir_1a
+        v1a, r1a = verify_stage1a(log_dir_1a, params, server_log=None)
+        v1b, r1b = verify_stage1b(log_dir_1b, params, server_log=args.server_log)
+        results = r1a + r1b
+        verdicts = {v1a, v1b}
+        overall = "FAIL" if "FAIL" in verdicts else ("INCONCLUSIVE" if "INCONCLUSIVE" in verdicts else "PASS")
 
     if args.json:
         payload = {
@@ -1362,7 +2122,7 @@ def main() -> int:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
         print(f"=== Create : Bullet Train Phase 1 (Stage {args.stage.upper()}) Verification ===")
-        print(f"Log dir : {args.log_dir.resolve()}")
+        print(f"Log dir : {log_dir.resolve()}")
         print(f"Overall : {overall}")
         for r in results:
             print(f"\n[{r.verdict}] {r.scenario} (runs={r.runs_found})")
