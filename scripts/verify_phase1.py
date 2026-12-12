@@ -93,6 +93,12 @@ SERVER_LOG_ERROR_PATTERNS = [
 # Known harmless startup/shutdown log lines that may match generic words
 SERVER_LOG_ALLOWLIST_PATTERNS = [
     re.compile(r"ExceptionHandler|MixinEnvironment|NoSuchFieldException.*optional", re.IGNORECASE),
+    # Known harmless upstream optional-compat Mixin class probes at startup (Create Big Cannons, Steam 'n' Rails, JetBrains annotations)
+    re.compile(
+        r"\[main/WARN\]\s+\[mixin/\]:\s+Error loading class:\s+"
+        r"(rbasamoyai/createbigcannons/|com/railwayteam/railways/|org/jetbrains/annotations/ApiStatus)",
+        re.IGNORECASE,
+    ),
 ]
 
 
@@ -572,6 +578,7 @@ def evaluate_1a_t2(files: list[Path], params: Phase1Params, min_runs: int = 3) -
 
     min_stop_margin = float("inf")
     open_ticks_total = 0
+    open_brake_ticks_total = 0
     max_brake_seen = 0.0
 
     for path in files:
@@ -587,6 +594,7 @@ def evaluate_1a_t2(files: list[Path], params: Phase1Params, min_runs: int = 3) -
             res.inconclusives.append(f"{path.name}: peak speed {max_speed:.2f} b/s too low for 1A-T2 cruise test")
 
         hv_isolated_ticks = 0
+        hv_isolated_brake_ticks = 0
         control_link_lost_ticks = 0
         hv_power_leak_ticks = 0
         max_brake_run = 0.0
@@ -607,12 +615,15 @@ def evaluate_1a_t2(files: list[Path], params: Phase1Params, min_runs: int = 3) -
             is_isolated = r.breaker_mode == "open" or (not r.panto1_connected and not r.panto2_connected)
             if is_isolated:
                 hv_isolated_ticks += 1
+                if r.applied_brake >= params.b_min - 1e-3:
+                    hv_isolated_brake_ticks += 1
                 if not r.control_link_active:
                     control_link_lost_ticks += 1
                 if r.drawn_power_w > 1.0 or r.hv_energized_units > 0:
                     hv_power_leak_ticks += 1
 
         open_ticks_total += hv_isolated_ticks
+        open_brake_ticks_total += hv_isolated_brake_ticks
         max_brake_seen = max(max_brake_seen, max_brake_run)
 
         if hv_isolated_ticks == 0:
@@ -629,6 +640,7 @@ def evaluate_1a_t2(files: list[Path], params: Phase1Params, min_runs: int = 3) -
     res.metrics = {
         "runs": len(files),
         "hv_isolated_ticks_total": open_ticks_total,
+        "hv_isolated_guaranteed_brake_ticks": open_brake_ticks_total,
         "min_stop_margin_m": round(min_stop_margin, 3) if math.isfinite(min_stop_margin) else None,
         "max_applied_brake_bps2": round(max_brake_seen, 3),
     }
