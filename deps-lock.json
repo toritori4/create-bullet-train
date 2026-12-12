@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1.0",
-  "phase": "phase0b",
+  "phase": "phase1b",
   "excludedInPhase0B": [],
   "platform": {
     "minecraft": "1.21.1",
@@ -66,6 +66,28 @@
       "gradleConfiguration": "compileOnly",
       "sizeBytes": 820109,
       "sha256": "0cf4611ad853042b689ac386184c5bbe02950efcffddb49e5f604e82baddb0dc"
+    },
+    {
+      "id": "flywheel",
+      "name": "Flywheel",
+      "modId": "flywheel",
+      "version": "1.0.6",
+      "file": "libs/flywheel-neoforge-1.21.1-1.0.6.jar",
+      "extractedFrom": "libs/create-1.21.1-6.0.10 (1).jar!/META-INF/jarjar/flywheel-neoforge-1.21.1-1.0.6.jar",
+      "gradleConfiguration": "compileOnly",
+      "sizeBytes": 873570,
+      "sha256": "31dda15c205eb596d3b3449ef03f6af7363a6cd35b3da4bfe916b304f9e5337e"
+    },
+    {
+      "id": "registrate",
+      "name": "Registrate",
+      "modId": null,
+      "version": "MC1.21-1.3.0+67",
+      "file": "libs/Registrate-MC1.21-1.3.0+67.jar",
+      "extractedFrom": "libs/create-1.21.1-6.0.10 (1).jar!/META-INF/jarjar/Registrate-MC1.21-1.3.0+67.jar",
+      "gradleConfiguration": "compileOnly",
+      "sizeBytes": 181448,
+      "sha256": "510f4041c41739f1d8ea8850ab8364d3e3a5fada8529beed5d9f479e2523db52"
     },
     {
       "id": "create_aeronautics_bundled",
