@@ -1206,9 +1206,14 @@ public final class TrainPhysicsBridge implements CartStateStore {
             double dt,
             boolean isStopped
     ) {
-        // Uniform scalar velocity change along each car's aligned rail tangent -> zero inter-car coupler shear!
+        // Uniform scalar velocity change along each car's aligned rail tangent during moving deceleration
+        // (-> zero inter-car coupler shear). Once within near-standstill clamp range (<= max(0.25, brakeAccel * dt)),
+        // damp each carriage AND each GhostWheelBody's individual residual velocity (bounded by brakeAccel * dt)
+        // so 6-car knuckle-coupler elastic accordion bounce settles dead still to 0.000 b/s immediately.
+        double maxDv = brakeAccel * dt;
+        boolean nearStandstillClamp = isStopped || speedBps <= Math.max(0.25, maxDv);
         double uniformDvScalar = 0.0;
-        if (!isStopped) {
+        if (!nearStandstillClamp) {
             double actualDecel = Math.min(brakeAccel, speedBps / dt);
             double motionSign = vConsistAlongDir >= 0.0 ? 1.0 : -1.0;
             uniformDvScalar = -actualDecel * dt * motionSign;
@@ -1223,7 +1228,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
             Vector3d relVel = carRelVels[i];
             Vector3d dvWorld = null;
 
-            if (!isStopped) {
+            if (!nearStandstillClamp) {
                 if (axis != null && axis.lengthSquared() > 1.0e-12) {
                     dvWorld = new Vector3d(axis).mul(uniformDvScalar);
                 } else if (relVel.lengthSquared() > 1.0e-12) {
@@ -1231,10 +1236,11 @@ public final class TrainPhysicsBridge implements CartStateStore {
                     dvWorld = new Vector3d(relVel).normalize().mul(-actualDecel * dt);
                 }
             } else {
-                // Holding brake at standstill: cancel each car's residual velocity without reversing direction
+                // Near-standstill / holding clamp: damp each car's own residual velocity without reversing direction
                 double carAlong = axis != null ? relVel.dot(axis) : 0.0;
                 if (axis != null && Math.abs(carAlong) > 1.0e-6) {
-                    dvWorld = new Vector3d(axis).mul(-carAlong);
+                    double clampedDv = isStopped ? -carAlong : Mth.clamp(-carAlong, -maxDv, maxDv);
+                    dvWorld = new Vector3d(axis).mul(clampedDv);
                 } else if (relVel.lengthSquared() > 1.0e-12) {
                     dvWorld = new Vector3d(relVel).mul(-1.0);
                 }
@@ -1243,17 +1249,28 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 }
             }
 
-            if (dvWorld == null || dvWorld.lengthSquared() <= 1.0e-18) {
-                continue;
+            if (dvWorld != null && dvWorld.lengthSquared() > 1.0e-18) {
+                applyDeltaVelocityAsImpulse(entry.subLevel(), entry.handle(), dvWorld);
             }
-
-            applyDeltaVelocityAsImpulse(entry.subLevel(), entry.handle(), dvWorld);
             for (UUID wheelId : GhostWheelBodies.wheelBodiesOf(entry.subLevel().getUniqueId())) {
                 SubLevel wheelRaw = container.getSubLevel(wheelId);
                 if (wheelRaw instanceof ServerSubLevel wheelSub && !wheelSub.isRemoved()) {
                     RigidBodyHandle wheelHandle = RigidBodyHandle.of(wheelSub);
                     if (wheelHandle != null) {
-                        applyDeltaVelocityAsImpulse(wheelSub, wheelHandle, dvWorld);
+                        Vector3d wheelDv = dvWorld;
+                        if (nearStandstillClamp && axis != null && axis.lengthSquared() > 1.0e-12) {
+                            Vector3d wVel = wheelHandle.getLinearVelocity(new Vector3d());
+                            double wAlong = wVel.dot(axis);
+                            if (Math.abs(wAlong) > 1.0e-6) {
+                                double clampedWDv = isStopped ? -wAlong : Mth.clamp(-wAlong, -maxDv, maxDv);
+                                wheelDv = new Vector3d(axis).mul(clampedWDv);
+                            } else {
+                                wheelDv = null;
+                            }
+                        }
+                        if (wheelDv != null && wheelDv.lengthSquared() > 1.0e-18) {
+                            applyDeltaVelocityAsImpulse(wheelSub, wheelHandle, wheelDv);
+                        }
                     }
                 }
             }

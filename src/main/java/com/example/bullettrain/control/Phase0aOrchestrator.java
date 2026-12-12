@@ -529,7 +529,10 @@ public final class Phase0aOrchestrator {
                     && decision.brakeAccel() <= 0.0
                     && hvAllowsLoad
                     && !consistStep15.forceDisconnectActive()
-                    && !consistStep15.delayFaultActive()) {
+                    && !consistStep15.delayFaultActive()
+                    && !p4a.bridgingDetected()
+                    && !p4a.ttlExpired()
+                    && !(p4a.resultGen() == consistStep15.circuitGen() && p4a.underVoltage())) {
                 double aDrag = Phase0bConfig.universalDragCoeff() * speedBps;
                 double aReq = Mth.clamp(
                         aDrag + Phase0bConfig.cruiseSpeedKp() * (benchTargetBps - speedBps),
@@ -538,10 +541,11 @@ public final class Phase0aOrchestrator {
                 );
                 double vEff = Math.max(speedBps, Phase0bConfig.basePowerSpeedBps());
                 double pMechReq = totalMass * aReq * vEff * powerScale;
-                double vRef = p4a.wireVoltageV() >= Phase0bConfig.minOperatingVoltageV()
+                double vMinOp = Phase0bConfig.minOperatingVoltageV();
+                double vRef = p4a.wireVoltageV() >= vMinOp
                         ? p4a.wireVoltageV()
                         : Math.max(
-                                Phase0bConfig.minOperatingVoltageV(),
+                                vMinOp,
                                 Math.abs(lastValidSignedVoltageV.getOrDefault(consistId, Phase0bConfig.nominalBusVoltageV()))
                         );
 
@@ -566,6 +570,15 @@ public final class Phase0aOrchestrator {
                         maxPowerCapW,
                         pMechReq / Math.max(0.1, Phase0bConfig.motorEfficiency())
                 );
+
+                // Under-voltage power droop (UV Droop): below 75% nominal bus voltage, quadratically curtail
+                // traction power so constant-power load never triggers runaway voltage collapse on weak feeders.
+                double vDroopStart = Math.max(vMinOp * 1.5, 0.75 * Phase0bConfig.nominalBusVoltageV());
+                if (p4a.resultValid() && p4a.wireVoltageV() < vDroopStart) {
+                    double droop = Mth.clamp((p4a.wireVoltageV() - vMinOp) / Math.max(1.0, vDroopStart - vMinOp), 0.0, 1.0);
+                    pElecReq *= (droop * droop);
+                }
+
                 if (pElecReq > 1.0) {
                     targetLoadR = Mth.clamp(
                             (vRef * vRef) / pElecReq,
