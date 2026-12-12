@@ -95,6 +95,89 @@ public final class Phase1Config {
             .comment("Minimum horizontal clearance behind the consist (blocks) before releasing a trailing Tier 2 chunk while moving (default 48.0 b = 3 chunks).")
             .defineInRange("trailing_release_min_distance_blocks", 48.0, 16.0, 256.0);
 
+    // -------------------------------------------------------------------------
+    // Stage 1B: Continuous cant, roll-rate limit, turnouts, tilting bogeys & hunting
+    // -------------------------------------------------------------------------
+    public static final ModConfigSpec.DoubleValue CANT_MAX_RAD = BUILDER
+            .comment("Maximum allowable track cant angle in radians (default 0.20944 rad = 12.0 deg).")
+            .defineInRange("cant_max_rad", Math.toRadians(12.0), 0.02, 0.35);
+
+    public static final ModConfigSpec.DoubleValue CANT_DEFAULT_TRANSITION_LENGTH = BUILDER
+            .comment("Default cant transition (easing) length L_t in blocks (default 24.0 b).")
+            .defineInRange("cant_default_transition_length", 24.0, 2.0, 128.0);
+
+    public static final ModConfigSpec.DoubleValue CANT_MAX_ROLL_RATE_RAD_PER_SEC = BUILDER
+            .comment("Maximum allowed roll rate theta_dot_max (rad/s) for v * |dtheta/ds| <= theta_dot_max (default 0.50 rad/s).")
+            .defineInRange("cant_max_roll_rate_rad_per_sec", 0.50, 0.05, 5.0);
+
+    public static final ModConfigSpec.DoubleValue CURVE_RADIUS_SCALE = BUILDER
+            .comment("Effective railway radius scale factor converting Minecraft curve radii (blocks) to railway lateral dynamics (default 10.0: R=150b behaves like 1500m).")
+            .defineInRange("curve_radius_scale", 10.0, 1.0, 50.0);
+
+    public static final ModConfigSpec.DoubleValue CANT_DESIGN_SPEED_BPS = BUILDER
+            .comment("Default design speed (b/s) used by CantConfigScreen 'Auto' equilibrium cant calculation (default 75.0 b/s).")
+            .defineInRange("cant_design_speed_bps", 75.0, 10.0, 120.0);
+
+    public static final ModConfigSpec.DoubleValue STANDARD_UNCOMPENSATED_LAT_ACCEL_LIMIT = BUILDER
+            .comment("Uncompensated lateral acceleration derailment threshold (m/s^2) on standard tracks without cant/tilt (default 2.0 m/s^2).")
+            .defineInRange("standard_uncompensated_lat_accel_limit", 2.0, 0.5, 10.0);
+
+    public static final ModConfigSpec.DoubleValue HIGH_SPEED_UNCOMPENSATED_LAT_ACCEL_LIMIT = BUILDER
+            .comment("Uncompensated lateral acceleration derailment threshold (m/s^2) on High-Speed Slab Tracks (default 2.2 m/s^2).")
+            .defineInRange("high_speed_uncompensated_lat_accel_limit", 2.2, 0.5, 12.0);
+
+    public static final ModConfigSpec.DoubleValue TURNOUT_SPEED_LIMIT_BPS = BUILDER
+            .comment("Mandatory maximum speed (b/s) when traversing a turnout (3+ edge junction) or intersection (default 22.0 b/s ~ 80 km/h).")
+            .defineInRange("turnout_speed_limit_bps", 22.0, 5.0, 60.0);
+
+    public static final ModConfigSpec.DoubleValue PASSIVE_TILT_MAX_RAD = BUILDER
+            .comment("Maximum roll angle (rad) of Passive Tilting Bogey (default 8.0 deg = 0.1396 rad).")
+            .defineInRange("passive_tilt_max_rad", Math.toRadians(8.0), 0.02, 0.25);
+
+    public static final ModConfigSpec.DoubleValue PASSIVE_TILT_COMFORT_FACTOR = BUILDER
+            .comment("Passive Tilting Bogey ride comfort compensation factor comfortTiltFactor (separated from derailTiltFactor; default 0.85).")
+            .defineInRange("passive_tilt_comfort_factor", 0.85, 0.0, 1.0);
+
+    public static final ModConfigSpec.DoubleValue PASSIVE_TILT_DERAIL_FACTOR = BUILDER
+            .comment("Passive Tilting Bogey derailment limit relaxation factor derailTiltFactor (default 0.50).")
+            .defineInRange("passive_tilt_derail_factor", 0.50, 0.0, 1.0);
+
+    public static final ModConfigSpec.DoubleValue PASSIVE_TILT_TIME_CONSTANT_S = BUILDER
+            .comment("Passive Tilting Bogey first-order lag time constant in seconds (default 0.65 s).")
+            .defineInRange("passive_tilt_time_constant_s", 0.65, 0.05, 5.0);
+
+    public static final ModConfigSpec.DoubleValue ACTIVE_TILT_MAX_RAD = BUILDER
+            .comment("Maximum roll angle (rad) of Active Lookahead Tilting Bogey (default 10.0 deg = 0.1745 rad).")
+            .defineInRange("active_tilt_max_rad", Math.toRadians(10.0), 0.02, 0.30);
+
+    public static final ModConfigSpec.DoubleValue ACTIVE_TILT_COMFORT_FACTOR = BUILDER
+            .comment("Active Tilting Bogey ride comfort compensation factor comfortTiltFactor (default 0.95).")
+            .defineInRange("active_tilt_comfort_factor", 0.95, 0.0, 1.0);
+
+    public static final ModConfigSpec.DoubleValue ACTIVE_TILT_DERAIL_FACTOR = BUILDER
+            .comment("Active Tilting Bogey derailment limit relaxation factor derailTiltFactor (default 0.80).")
+            .defineInRange("active_tilt_derail_factor", 0.80, 0.0, 1.0);
+
+    public static final ModConfigSpec.DoubleValue ACTIVE_TILT_LOOKAHEAD_SECONDS = BUILDER
+            .comment("TrackGraph forward lookahead lead time (seconds) for Active Tilting Bogey pre-tilt (default 0.80 s).")
+            .defineInRange("active_tilt_lookahead_seconds", 0.80, 0.1, 3.0);
+
+    public static final ModConfigSpec.DoubleValue ACTIVE_TILT_TIME_CONSTANT_S = BUILDER
+            .comment("Active Tilting Bogey actuator response time constant in seconds (default 0.15 s).")
+            .defineInRange("active_tilt_time_constant_s", 0.15, 0.02, 2.0);
+
+    public static final ModConfigSpec.DoubleValue TILTING_HUNTING_THRESHOLD_BPS = BUILDER
+            .comment("Speed threshold (b/s) above which tilting bogeys suffer hunting oscillation & derailment risk (Spec v1.2 §4.3: 56.0 b/s ~ 200 km/h).")
+            .defineInRange("tilting_hunting_threshold_bps", 56.0, 20.0, 90.0);
+
+    public static final ModConfigSpec.DoubleValue TILTING_HUNTING_HARD_CAP_BPS = BUILDER
+            .comment("Maximum capped speed (b/s) enforced when tilting bogey hunting protection activates (default 56.5 b/s).")
+            .defineInRange("tilting_hunting_hard_cap_bps", 56.5, 20.0, 95.0);
+
+    public static final ModConfigSpec.DoubleValue HIGH_SPEED_BOGEY_HUNTING_THRESHOLD_BPS = BUILDER
+            .comment("Hunting stability threshold (b/s) for rigid High-Speed Bogeys (default 100.0 b/s ~ 360 km/h).")
+            .defineInRange("high_speed_bogey_hunting_threshold_bps", 100.0, 60.0, 150.0);
+
     static {
         BUILDER.pop();
     }
@@ -189,6 +272,86 @@ public final class Phase1Config {
 
     public static double trailingReleaseMinDistanceBlocks() {
         return TRAILING_RELEASE_MIN_DISTANCE_BLOCKS.get();
+    }
+
+    public static double cantMaxRad() {
+        return CANT_MAX_RAD.get();
+    }
+
+    public static double cantDefaultTransitionLength() {
+        return CANT_DEFAULT_TRANSITION_LENGTH.get();
+    }
+
+    public static double cantMaxRollRateRadPerSec() {
+        return CANT_MAX_ROLL_RATE_RAD_PER_SEC.get();
+    }
+
+    public static double curveRadiusScale() {
+        return CURVE_RADIUS_SCALE.get();
+    }
+
+    public static double cantDesignSpeedBps() {
+        return CANT_DESIGN_SPEED_BPS.get();
+    }
+
+    public static double standardUncompensatedLatAccelLimit() {
+        return STANDARD_UNCOMPENSATED_LAT_ACCEL_LIMIT.get();
+    }
+
+    public static double highSpeedUncompensatedLatAccelLimit() {
+        return HIGH_SPEED_UNCOMPENSATED_LAT_ACCEL_LIMIT.get();
+    }
+
+    public static double turnoutSpeedLimitBps() {
+        return TURNOUT_SPEED_LIMIT_BPS.get();
+    }
+
+    public static double passiveTiltMaxRad() {
+        return PASSIVE_TILT_MAX_RAD.get();
+    }
+
+    public static double passiveTiltComfortFactor() {
+        return PASSIVE_TILT_COMFORT_FACTOR.get();
+    }
+
+    public static double passiveTiltDerailFactor() {
+        return PASSIVE_TILT_DERAIL_FACTOR.get();
+    }
+
+    public static double passiveTiltTimeConstantS() {
+        return PASSIVE_TILT_TIME_CONSTANT_S.get();
+    }
+
+    public static double activeTiltMaxRad() {
+        return ACTIVE_TILT_MAX_RAD.get();
+    }
+
+    public static double activeTiltComfortFactor() {
+        return ACTIVE_TILT_COMFORT_FACTOR.get();
+    }
+
+    public static double activeTiltDerailFactor() {
+        return ACTIVE_TILT_DERAIL_FACTOR.get();
+    }
+
+    public static double activeTiltLookaheadSeconds() {
+        return ACTIVE_TILT_LOOKAHEAD_SECONDS.get();
+    }
+
+    public static double activeTiltTimeConstantS() {
+        return ACTIVE_TILT_TIME_CONSTANT_S.get();
+    }
+
+    public static double tiltingHuntingThresholdBps() {
+        return TILTING_HUNTING_THRESHOLD_BPS.get();
+    }
+
+    public static double tiltingHuntingHardCapBps() {
+        return TILTING_HUNTING_HARD_CAP_BPS.get();
+    }
+
+    public static double highSpeedBogeyHuntingThresholdBps() {
+        return HIGH_SPEED_BOGEY_HUNTING_THRESHOLD_BPS.get();
     }
 
     /**

@@ -5,6 +5,7 @@ import com.example.bullettrain.config.Phase0bConfig;
 import com.example.bullettrain.config.Phase1Config;
 import com.example.bullettrain.control.TrainConsistSnapshot;
 import com.example.bullettrain.rollingstock.HvBusCoupler;
+import com.example.bullettrain.track.ModTrackMaterials;
 import com.george_vi.electroenergetics.events.AddToElectricGraphEvent;
 import com.george_vi.electroenergetics.events.FinishElectricSimulationEvent;
 import com.george_vi.electroenergetics.foundation.nodes.AttachedNode;
@@ -86,6 +87,7 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             int carCount,
             int busTieCouplerIndex,
             boolean[] carRailed,
+            boolean[] carOnSlabTrack,
             boolean[] couplerClosed,
             boolean tieBreakerClosed,
             boolean anyBreakStage,
@@ -1094,6 +1096,7 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                 1,
                 -1,
                 new boolean[]{true},
+                new boolean[]{false},
                 new boolean[0],
                 true,
                 isBreak,
@@ -1122,8 +1125,15 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
 
         int carCount = consist.carCount();
         boolean[] carRailed = new boolean[carCount];
+        boolean[] carOnSlabTrack = new boolean[carCount];
         for (int i = 0; i < carCount; i++) {
-            carRailed[i] = consist.canonicalCars().get(i).railed();
+            TrainConsistSnapshot.CarSnapshot carSnap = consist.canonicalCars().get(i);
+            carRailed[i] = carSnap.railed();
+            boolean slab = false;
+            if (carSnap.train().car() != null && carSnap.train().car().carriage() != null) {
+                slab = ModTrackMaterials.isHighSpeedSlab(carSnap.train().car().carriage().trackMaterial());
+            }
+            carOnSlabTrack[i] = slab;
         }
         boolean[] couplerClosed = new boolean[slot.couplers.length];
         for (int k = 0; k < slot.couplers.length; k++) {
@@ -1155,6 +1165,7 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                 carCount,
                 slot.busTieCouplerIndex,
                 carRailed,
+                carOnSlabTrack,
                 couplerClosed,
                 step15.tieBreakerClosed(),
                 step15.anySwitchingBreak(),
@@ -1175,6 +1186,7 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             int carCount,
             int busTieCouplerIndex,
             boolean[] carRailed,
+            boolean[] carOnSlabTrack,
             boolean[] couplerClosed,
             boolean tieBreakerClosed,
             boolean anyBreakStage,
@@ -1220,6 +1232,7 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                 carCount,
                 busTieCouplerIndex,
                 carRailed,
+                carOnSlabTrack,
                 couplerClosed,
                 tieBreakerClosed,
                 anyBreakStage,
@@ -1388,9 +1401,11 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             energizedCarCount = Math.max(1, energizedCarCount);
 
             // Grounding conductance in Siemens (1.0 / R_ground):
-            //   1-car train -> Phase 0B default (0.1 Ohm = 10 S) for 100% backward compatibility
-            //   Multi-car EMU -> Spec v1.2 §4.1 standard track per-car ground (0.85 Ohm = 1.176 S per car)
-            double perCarGroundSiemens = (carCount == 1)
+            //   1-car train on standard track -> Phase 0B default (0.1 Ohm = 10 S) for 100% backward compatibility
+            //   High-Speed Slab Track -> Spec v1.2 §4.1 slab ground (0.05 Ohm = 20.0 S per car)
+            //   Multi-car EMU on standard track -> Spec v1.2 §4.1 standard track ground (0.85 Ohm = 1.176 S per car)
+            double slabGroundSiemens = 1.0 / Math.max(0.005, Phase1Config.slabTrackGroundResistanceOhm());
+            double stdGroundSiemens = (carCount == 1)
                     ? Phase0bConfig.groundConductanceSiemens()
                     : (1.0 / Math.max(0.005, Phase1Config.standardTrackGroundResistanceOhm()));
 
@@ -1408,7 +1423,8 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                 }
                 CarBusNodes cn = slot.carNodes[i];
                 if (i < intent.carRailed().length && intent.carRailed()[i]) {
-                    builder.ground(cn.groundNode(), perCarGroundSiemens);
+                    boolean onSlab = i < intent.carOnSlabTrack().length && intent.carOnSlabTrack()[i];
+                    builder.ground(cn.groundNode(), onSlab ? slabGroundSiemens : stdGroundSiemens);
                 } else {
                     // Fallback weak reference if a single car momentarily reports unrailed while energized
                     builder.ground(cn.groundNode(), 1.0e-3);

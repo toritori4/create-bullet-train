@@ -1,0 +1,78 @@
+package com.example.bullettrain.registry;
+
+import com.example.bullettrain.CreateBulletTrain;
+import com.example.bullettrain.rollingstock.BogeyPantographBlock;
+import com.example.bullettrain.rollingstock.BogeyTier;
+import com.example.bullettrain.rollingstock.BulletTrainBogeyBlock;
+import com.example.bullettrain.track.HighSpeedTrackBlock;
+import com.example.bullettrain.track.ModTrackMaterials;
+import net.minecraft.world.level.block.SoundType;
+import net.minecraft.world.level.block.state.BlockBehaviour;
+import net.minecraft.world.level.material.MapColor;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.registries.DeferredBlock;
+import net.neoforged.neoforge.registries.DeferredRegister;
+
+/**
+ * Deferred block registrations for Phase 1 Stage 1B ({@code bullet_train}).
+ */
+public final class ModBlocks {
+    public static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks(CreateBulletTrain.MODID);
+
+    public static final DeferredBlock<HighSpeedTrackBlock> HIGH_SPEED_TRACK = BLOCKS.register(
+            "high_speed_track",
+            () -> new HighSpeedTrackBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.STONE)
+                    .strength(1.5f, 6.0f)
+                    .sound(SoundType.METAL)
+                    .noOcclusion()
+                    .noCollission())
+    );
+
+    public static final DeferredBlock<BulletTrainBogeyBlock> HIGH_SPEED_BOGEY = BLOCKS.register(
+            "high_speed_bogey",
+            () -> new BulletTrainBogeyBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.PODZOL)
+                    .strength(2.0f, 6.0f)
+                    .sound(SoundType.NETHERITE_BLOCK)
+                    .noOcclusion(),
+                    BogeyTier.HIGH_SPEED)
+    );
+
+    public static final DeferredBlock<BulletTrainBogeyBlock> PASSIVE_TILTING_BOGEY = BLOCKS.register(
+            "passive_tilting_bogey",
+            () -> new BulletTrainBogeyBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.COLOR_BLUE)
+                    .strength(2.0f, 6.0f)
+                    .sound(SoundType.NETHERITE_BLOCK)
+                    .noOcclusion(),
+                    BogeyTier.PASSIVE_TILTING)
+    );
+
+    public static final DeferredBlock<BulletTrainBogeyBlock> ACTIVE_TILTING_BOGEY = BLOCKS.register(
+            "active_tilting_bogey",
+            () -> new BulletTrainBogeyBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.COLOR_CYAN)
+                    .strength(2.0f, 6.0f)
+                    .sound(SoundType.NETHERITE_BLOCK)
+                    .noOcclusion(),
+                    BogeyTier.ACTIVE_TILTING)
+    );
+
+    public static final DeferredBlock<BogeyPantographBlock> BOGEY_PANTOGRAPH = BLOCKS.register(
+            "bogey_pantograph",
+            () -> new BogeyPantographBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.METAL)
+                    .strength(1.5f, 4.0f)
+                    .sound(SoundType.METAL)
+                    .noOcclusion())
+    );
+
+    private ModBlocks() {
+    }
+
+    public static void register(IEventBus modEventBus) {
+        ModTrackMaterials.init();
+        BLOCKS.register(modEventBus);
+    }
+}

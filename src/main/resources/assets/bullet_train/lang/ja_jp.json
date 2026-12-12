@@ -1,0 +1,13 @@
+{
+  "itemGroup.bullet_train.main": "Create : Bullet Train",
+  "block.bullet_train.high_speed_track": "高速専用スラブ軌道",
+  "block.bullet_train.high_speed_bogey": "高速専用台車",
+  "block.bullet_train.passive_tilting_bogey": "自然振り子式台車",
+  "block.bullet_train.active_tilting_bogey": "制御付き振り子式台車（先読み）",
+  "block.bullet_train.bogey_pantograph": "台車直結パンタグラフ",
+  "gui.bullet_train.cant_config.title": "高速軌道カント設定",
+
+  "bullet_train.configuration.title": "Create : Bullet Train 設定",
+  "bullet_train.configuration.section.bullet_train.common.toml": "Create : Bullet Train 設定",
+  "bullet_train.configuration.section.bullet_train.common.toml.title": "Create : Bullet Train 設定"
+}

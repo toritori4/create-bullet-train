@@ -12,7 +12,13 @@ import com.example.bullettrain.config.Phase1Config;
 import com.example.bullettrain.debug.Phase0aTelemetryLogger;
 import com.example.bullettrain.debug.Phase0bTelemetryLogger;
 import com.example.bullettrain.debug.Phase1aTelemetryLogger;
+import com.example.bullettrain.debug.Phase1bTelemetryLogger;
+import com.example.bullettrain.network.ModNetworking;
+import com.example.bullettrain.network.SyncCarriageVisualPayload;
+import com.example.bullettrain.rollingstock.BogeyTier;
 import com.example.bullettrain.rollingstock.HvBusCoupler;
+import com.example.bullettrain.rollingstock.TiltingBogieController;
+import com.example.bullettrain.track.HighSpeedTrackSavedData;
 import com.george_vi.electroenergetics.content.railway_electrification.catenary.CatenaryConnection;
 import com.george_vi.electroenergetics.foundation.nodes.InWorldNode;
 import com.george_vi.electroenergetics.simulation.infrastructure.InfrastructureSavedData;
@@ -38,9 +44,11 @@ import javax.annotation.Nullable;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
 import org.joml.Vector3d;
@@ -70,6 +78,8 @@ public final class Phase0aOrchestrator {
     private final Phase0aTelemetryLogger telemetryLogger;
     private final Phase0bTelemetryLogger phase0bTelemetryLogger;
     private final Phase1aTelemetryLogger phase1aTelemetryLogger;
+    private final Phase1bTelemetryLogger phase1bTelemetryLogger;
+    private final TiltingBogieController tiltingController;
     private final CeeCircuitBridge ceeBridge;
     private final TrainPhysicsBridge physicsBridge;
 
@@ -82,6 +92,8 @@ public final class Phase0aOrchestrator {
     private final Map<UUID, CeeCircuitBridge.Step15Observation> lastStep15 = new HashMap<>();
     private final Map<UUID, CeeCircuitBridge.ConsistStep15Observation> lastConsistStep15 = new HashMap<>();
     private final Map<UUID, CeeCircuitBridge.Phase4aEvaluation> lastPhase4a = new HashMap<>();
+    private final Map<UUID, TiltingBogieController.ConsistDynamicsSnapshot> lastStage1bDynamics = new HashMap<>();
+    private final Map<UUID, SyncCarriageVisualPayload> lastSentCarVisuals = new HashMap<>();
 
     // Phase 0B / 1A per-consist test bench states
     private final Map<UUID, Double> benchLoadTargetsBps = new HashMap<>();
@@ -102,12 +114,15 @@ public final class Phase0aOrchestrator {
         this.telemetryLogger = new Phase0aTelemetryLogger();
         this.phase0bTelemetryLogger = new Phase0bTelemetryLogger();
         this.phase1aTelemetryLogger = new Phase1aTelemetryLogger();
+        this.phase1bTelemetryLogger = new Phase1bTelemetryLogger();
+        this.tiltingController = new TiltingBogieController();
         this.ceeBridge = new NeoForgeCeeCircuitBridge();
         this.physicsBridge = new TrainPhysicsBridge(
                 this.envelopeController,
                 this.telemetryLogger,
                 this.phase0bTelemetryLogger,
-                this.phase1aTelemetryLogger
+                this.phase1aTelemetryLogger,
+                this.phase1bTelemetryLogger
         );
     }
 
@@ -119,7 +134,21 @@ public final class Phase0aOrchestrator {
         this.ceeBridge.registerEvents();
         NeoForge.EVENT_BUS.addListener(this::onLevelTickPost);
         NeoForge.EVENT_BUS.addListener(this::onServerStopping);
+        NeoForge.EVENT_BUS.addListener(this::onPlayerLoggedIn);
+        NeoForge.EVENT_BUS.addListener(this::onPlayerChangedDimension);
         registered = true;
+    }
+
+    private void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
+        if (event.getEntity() instanceof ServerPlayer sp && sp.level() instanceof ServerLevel sl) {
+            HighSpeedTrackSavedData.get(sl).syncFullToPlayer(sl, sp);
+        }
+    }
+
+    private void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
+        if (event.getEntity() instanceof ServerPlayer sp && sp.level() instanceof ServerLevel sl) {
+            HighSpeedTrackSavedData.get(sl).syncFullToPlayer(sl, sp);
+        }
     }
 
     public void onCommonSetup() {
@@ -146,6 +175,14 @@ public final class Phase0aOrchestrator {
         return phase1aTelemetryLogger;
     }
 
+    public Phase1bTelemetryLogger phase1bTelemetryLogger() {
+        return phase1bTelemetryLogger;
+    }
+
+    public TiltingBogieController tiltingController() {
+        return tiltingController;
+    }
+
     public CeeCircuitBridge ceeBridge() {
         return ceeBridge;
     }
@@ -157,7 +194,8 @@ public final class Phase0aOrchestrator {
     public boolean isAnyRecordingActive() {
         return telemetryLogger.isRecording()
                 || phase0bTelemetryLogger.isRecording()
-                || phase1aTelemetryLogger.isRecording();
+                || phase1aTelemetryLogger.isRecording()
+                || phase1bTelemetryLogger.isRecording();
     }
 
     // -------------------------------------------------------------------------
@@ -214,6 +252,7 @@ public final class Phase0aOrchestrator {
                 lastStep15.remove(id);
                 lastConsistStep15.remove(id);
                 lastPhase4a.remove(id);
+                lastStage1bDynamics.remove(id);
                 benchLoadTargetsBps.remove(id);
                 regenInjectTargetsW.remove(id);
                 lastValidSignedVoltageV.remove(id);
@@ -312,6 +351,13 @@ public final class Phase0aOrchestrator {
         lastDecisions.put(consistId, decision);
 
         // =====================================================================
+        // Step 2B (Stage 1B): Continuous cant, turnout, roll-rate, tilting bogey & hunting
+        // =====================================================================
+        TiltingBogieController.ConsistDynamicsSnapshot stage1b =
+                tiltingController.evaluateConsist(level, consist, cursor, speedBps);
+        lastStage1bDynamics.put(consistId, stage1b);
+
+        // =====================================================================
         // Step 3 (Phase 4A): Non-blocking CEE snapshot consumption & TTL check
         // =====================================================================
         CeeCircuitBridge.Phase4aEvaluation p4a = null;
@@ -340,6 +386,22 @@ public final class Phase0aOrchestrator {
         boolean ceePropulsionActive = false;
         double ceeTractionAccel = 0.0;
 
+        // Stage 1B dynamic speed limit enforcement (roll-rate, turnout, curve derailment, hunting cap):
+        // Protection hierarchy guarantees speed never exceeds dynamic track/bogey ceilings.
+        double stage1bLimitBps = stage1b.effectiveSpeedLimitBps();
+        double effectiveBenchTargetBps = benchTargetBps != null ? benchTargetBps : 0.0;
+        if (Double.isFinite(stage1bLimitBps)) {
+            if (benchTargetBps != null) {
+                effectiveBenchTargetBps = Math.min(benchTargetBps, stage1bLimitBps);
+            }
+            if (speedBps > stage1bLimitBps + 0.25) {
+                finalAllowedTraction = 0.0;
+                finalBrakeAccel = Math.max(finalBrakeAccel, Phase0aConfig.bMin());
+            } else if (speedBps > stage1bLimitBps) {
+                finalAllowedTraction = 0.0;
+            }
+        }
+
         if (ceeEnabled && consistStep15 != null && p4a != null) {
             boolean hvBreakerOpen = consistStep15.breakerMode() == HvBusCoupler.BreakerMode.OPEN;
             boolean ceeControlEnforced = benchActive
@@ -359,7 +421,7 @@ public final class Phase0aOrchestrator {
                     if (benchActive && regenTargetW <= 0.0) {
                         double aDrag = Phase0bConfig.universalDragCoeff() * speedBps;
                         double aReq = Mth.clamp(
-                                aDrag + Phase0bConfig.cruiseSpeedKp() * (benchTargetBps - speedBps),
+                                aDrag + Phase0bConfig.cruiseSpeedKp() * (effectiveBenchTargetBps - speedBps),
                                 0.0,
                                 Phase0bConfig.maxTractionAccelBps2()
                         );
@@ -476,6 +538,36 @@ public final class Phase0aOrchestrator {
             );
         }
 
+        TrainPhysicsBridge.Phase1bTickContext phase1bCtx = new TrainPhysicsBridge.Phase1bTickContext(
+                consist.carCount(),
+                stage1b.effectiveSpeedLimitBps(),
+                stage1b.activeSpeedLimitReason(),
+                stage1b.dominantBogeyTier(),
+                stage1b.leadOnHighSpeedSlab(),
+                stage1b.leadSignedCurvature(),
+                stage1b.leadEffectiveRadiusBlocks(),
+                stage1b.leadCantRad(),
+                stage1b.leadCantSlopeRadPerBlock(),
+                stage1b.leadTransitionLength(),
+                stage1b.boundaryCantJumpRad(),
+                stage1b.edgeBoundaryCrossed(),
+                stage1b.onTurnoutZone(),
+                stage1b.onIntersection(),
+                stage1b.turnoutSpeedLimitBps(),
+                stage1b.rollRateSpeedLimitBps(),
+                stage1b.curveSpeedLimitBps(),
+                stage1b.leadTiltTargetRad(),
+                stage1b.leadTiltActualRad(),
+                stage1b.leadTiltLagRad(),
+                stage1b.leadComfortLatAccel(),
+                stage1b.huntingWarning(),
+                stage1b.huntingAmplitudeRad(),
+                stage1b.huntingSpeedCapBps(),
+                stage1b.oneHopRecalcCount(),
+                this.lastServerTickMs,
+                activeBenchTag
+        );
+
         long cmdGen = physicsBridge.getControllerGeneration(consistId);
         TrainPhysicsBridge.PhysicsCommand command = new TrainPhysicsBridge.PhysicsCommand(
                 physicsBridge.nextCommandId(),
@@ -497,9 +589,18 @@ public final class Phase0aOrchestrator {
                 cursor.hasObsBodyPos(),
                 cursor.lastTravelSign(),
                 phase0bCtx,
-                phase1aCtx
+                phase1aCtx,
+                phase1bCtx
         );
         physicsBridge.submitCommand(consistId, command, obs);
+
+        // =====================================================================
+        // Step 5A (Stage 1B): Differential SyncCarriageVisualPayload broadcast (NO BlockState writes)
+        // =====================================================================
+        boolean anyHvEnergized = p4a != null && p4a.hvEnergizedUnits() > 0;
+        boolean pantoRaised = consistStep15 == null || consistStep15.anyPantoConnected();
+        float vvvfNotchPlaceholder = (float) Mth.clamp(ceeTractionAccel / Math.max(0.5, Phase0bConfig.maxTractionAccelBps2()), 0.0, 1.0);
+        broadcastCarriageVisualsDiff(level, stage1b, obsTick, (float) speedBps, pantoRaised, anyHvEnergized, vvvfNotchPlaceholder);
 
         // =====================================================================
         // Step 5 (Phase 4B): Non-blocking CEE circuit intent enqueue
@@ -525,8 +626,8 @@ public final class Phase0aOrchestrator {
                     && !p4a.ttlExpired()) {
                 effectiveRegenW = regenTargetW;
             } else if (benchActive
-                    && decision.allowedTraction() > 0.0
-                    && decision.brakeAccel() <= 0.0
+                    && finalAllowedTraction > 0.0
+                    && finalBrakeAccel <= 0.0
                     && hvAllowsLoad
                     && !consistStep15.forceDisconnectActive()
                     && !consistStep15.delayFaultActive()
@@ -535,7 +636,7 @@ public final class Phase0aOrchestrator {
                     && !(p4a.resultGen() == consistStep15.circuitGen() && p4a.underVoltage())) {
                 double aDrag = Phase0bConfig.universalDragCoeff() * speedBps;
                 double aReq = Mth.clamp(
-                        aDrag + Phase0bConfig.cruiseSpeedKp() * (benchTargetBps - speedBps),
+                        aDrag + Phase0bConfig.cruiseSpeedKp() * (effectiveBenchTargetBps - speedBps),
                         0.0,
                         Phase0bConfig.maxTractionAccelBps2()
                 );
@@ -643,7 +744,9 @@ public final class Phase0aOrchestrator {
         telemetryLogger.stop();
         phase0bTelemetryLogger.stop();
         phase1aTelemetryLogger.stop();
+        phase1bTelemetryLogger.stop();
         Phase1Config.clearRuntimeOverrides();
+        tiltingController.clearAll();
         ceeBridge.clearAll();
         preloader.clearAll(event.getServer());
         envelopeController.clearAll();
@@ -657,6 +760,8 @@ public final class Phase0aOrchestrator {
         lastStep15.clear();
         lastConsistStep15.clear();
         lastPhase4a.clear();
+        lastStage1bDynamics.clear();
+        lastSentCarVisuals.clear();
         benchLoadTargetsBps.clear();
         regenInjectTargetsW.clear();
         lastValidSignedVoltageV.clear();
@@ -1300,5 +1405,133 @@ public final class Phase0aOrchestrator {
                 catenaryFeeders.size(),
                 String.join(",", catenaryFeeders)
         ));
+    }
+
+    private void broadcastCarriageVisualsDiff(
+            ServerLevel level,
+            TiltingBogieController.ConsistDynamicsSnapshot stage1b,
+            long obsTick,
+            float speedBps,
+            boolean pantoRaised,
+            boolean hvEnergized,
+            float vvvfNotch
+    ) {
+        if (level.players().isEmpty()) {
+            return;
+        }
+        for (TiltingBogieController.CarDynamics cd : stage1b.perCar()) {
+            SyncCarriageVisualPayload next = new SyncCarriageVisualPayload(
+                    cd.subLevelId(),
+                    obsTick,
+                    (float) cd.cantRad(),
+                    (float) cd.tiltActualRad(),
+                    (float) cd.innerRailLiftBlocks(),
+                    (float) cd.worldFwdX(),
+                    (float) cd.worldFwdZ(),
+                    speedBps,
+                    pantoRaised,
+                    hvEnergized,
+                    cd.huntingActive(),
+                    vvvfNotch
+            );
+            SyncCarriageVisualPayload prev = lastSentCarVisuals.get(cd.subLevelId());
+            boolean changed = prev == null
+                    || Math.abs(prev.cantRad() - next.cantRad()) > 5.0e-4f
+                    || Math.abs(prev.tiltRad() - next.tiltRad()) > 5.0e-4f
+                    || Math.abs(prev.innerRailLift() - next.innerRailLift()) > 5.0e-4f
+                    || prev.pantoRaised() != next.pantoRaised()
+                    || prev.hvEnergized() != next.hvEnergized()
+                    || prev.huntingActive() != next.huntingActive()
+                    || (obsTick - prev.serverTick()) >= 10L;
+            if (changed) {
+                lastSentCarVisuals.put(cd.subLevelId(), next);
+                ModNetworking.sendCarriageVisual(level, next);
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 1 Stage 1B Command Facade (used by /btdebug phase1b ...)
+    // -------------------------------------------------------------------------
+
+    public Path startPhase1bRecording(MinecraftServer server, String testId, int runNo) throws IOException {
+        List<UUID> ids = activeTrainIds();
+        resetAllOriginsForRecording(ids);
+        return phase1bTelemetryLogger.start(server, testId, runNo);
+    }
+
+    @Nullable
+    public Path stopPhase1bRecording() {
+        Path closed = phase1bTelemetryLogger.stop();
+        if (!isAnyRecordingActive()) {
+            physicsBridge.setTelemetryTargetTrain(null);
+        }
+        return closed;
+    }
+
+    public int setBogeyTierOverrideAll(@Nullable BogeyTier tier) {
+        tiltingController.setBogeyOverride(null, tier);
+        List<UUID> ids = activeTrainIds();
+        for (UUID id : ids) {
+            tiltingController.setBogeyOverride(id, tier);
+        }
+        return ids.size();
+    }
+
+    public String formatPhase1bStatus(@Nullable ServerLevel level) {
+        StringBuilder sb = new StringBuilder();
+        HighSpeedTrackSavedData cantData = level != null ? HighSpeedTrackSavedData.get(level) : null;
+        sb.append(String.format(
+                Locale.ROOT,
+                "recording=%s(%s) bogey_override=%s max_cant=%.1fdeg max_roll_rate=%.2frad/s turnout_lim=%.1fb/s hunting_lim=%.1fb/s cant_edges=%d one_hop_recalcs=%d",
+                phase1bTelemetryLogger.isRecording(),
+                phase1bTelemetryLogger.isRecording()
+                        ? phase1bTelemetryLogger.activeTestId() + "_run" + phase1bTelemetryLogger.activeRunNo()
+                                + " rows=" + phase1bTelemetryLogger.rowsWritten()
+                        : "idle",
+                tiltingController.getGlobalDebugBogeyOverride() != null
+                        ? tiltingController.getGlobalDebugBogeyOverride().wireName()
+                        : "auto",
+                Math.toDegrees(Phase1Config.cantMaxRad()),
+                Phase1Config.cantMaxRollRateRadPerSec(),
+                Phase1Config.turnoutSpeedLimitBps(),
+                Phase1Config.tiltingHuntingThresholdBps(),
+                cantData != null ? cantData.allEntries().size() : 0,
+                cantData != null ? cantData.totalOneHopRecalcs() : 0L
+        ));
+        List<UUID> ids = activeTrainIds();
+        sb.append(" consists=").append(ids.size()).append(" cars=").append(totalActiveCarCount());
+        for (UUID id : ids) {
+            TiltingBogieController.ConsistDynamicsSnapshot s1b = lastStage1bDynamics.get(id);
+            sb.append(String.format(
+                    Locale.ROOT,
+                    "\n  [%s] v=%.2fb/s",
+                    shortId(id),
+                    physicsBridge.getLastMeasuredSpeedBps(id)
+            ));
+            if (s1b != null) {
+                sb.append(String.format(
+                        Locale.ROOT,
+                        " bogey=%s slab=%s R=%s cant=%.2fdeg slope=%.4f Lt=%.1fb tilt=%.2f/%.2fdeg(lag=%.2fdeg) comfort=%.2f turnout=%s hunt=%s lim=%.1fb/s(%s)",
+                        s1b.dominantBogeyTier().wireName(),
+                        s1b.leadOnHighSpeedSlab(),
+                        Double.isFinite(s1b.leadEffectiveRadiusBlocks())
+                                ? String.format(Locale.ROOT, "%.1fb", s1b.leadEffectiveRadiusBlocks())
+                                : "inf",
+                        Math.toDegrees(s1b.leadCantRad()),
+                        s1b.leadCantSlopeRadPerBlock(),
+                        s1b.leadTransitionLength(),
+                        Math.toDegrees(s1b.leadTiltActualRad()),
+                        Math.toDegrees(s1b.leadTiltTargetRad()),
+                        Math.toDegrees(s1b.leadTiltLagRad()),
+                        s1b.leadComfortLatAccel(),
+                        s1b.onTurnoutZone(),
+                        s1b.huntingWarning(),
+                        Double.isFinite(s1b.effectiveSpeedLimitBps()) ? s1b.effectiveSpeedLimitBps() : 999.0,
+                        s1b.activeSpeedLimitReason()
+                ));
+            }
+        }
+        return sb.toString();
     }
 }

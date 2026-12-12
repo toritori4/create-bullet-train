@@ -1,13 +1,13 @@
 {
-  "itemGroup.bullet_train": "Example Mod Tab",
-  "block.bullet_train.example_block": "Example Block",
-  "item.bullet_train.example_item": "Example Item",
+  "itemGroup.bullet_train.main": "Create : Bullet Train",
+  "block.bullet_train.high_speed_track": "High-Speed Slab Track",
+  "block.bullet_train.high_speed_bogey": "High-Speed Train Bogey",
+  "block.bullet_train.passive_tilting_bogey": "Passive Tilting Train Bogey",
+  "block.bullet_train.active_tilting_bogey": "Active Lookahead Tilting Bogey",
+  "block.bullet_train.bogey_pantograph": "Bogey-Linked Roof Pantograph",
+  "gui.bullet_train.cant_config.title": "High-Speed Track Cant Configuration",
 
-  "bullet_train.configuration.title": "Create:Bullet Train Configs",
-  "bullet_train.configuration.section.bullet_train.common.toml": "Create:Bullet Train Configs",
-  "bullet_train.configuration.section.bullet_train.common.toml.title": "Create:Bullet Train Configs",
-  "bullet_train.configuration.items": "Item List",
-  "bullet_train.configuration.logDirtBlock": "Log Dirt Block",
-  "bullet_train.configuration.magicNumberIntroduction": "Magic Number Text",
-  "bullet_train.configuration.magicNumber": "Magic Number"
+  "bullet_train.configuration.title": "Create : Bullet Train Configs",
+  "bullet_train.configuration.section.bullet_train.common.toml": "Create : Bullet Train Configs",
+  "bullet_train.configuration.section.bullet_train.common.toml.title": "Create : Bullet Train Configs"
 }

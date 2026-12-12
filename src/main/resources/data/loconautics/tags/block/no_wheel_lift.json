@@ -1,0 +1,8 @@
+{
+  "replace": false,
+  "values": [
+    "bullet_train:high_speed_bogey",
+    "bullet_train:passive_tilting_bogey",
+    "bullet_train:active_tilting_bogey"
+  ]
+}

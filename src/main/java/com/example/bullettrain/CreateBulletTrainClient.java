@@ -1,31 +1,60 @@
 package com.example.bullettrain;
 
-import net.minecraft.client.Minecraft;
+import com.example.bullettrain.client.ClientTrackInteractionHandler;
+import com.example.bullettrain.client.visual.BogeyPantographRenderer;
+import com.example.bullettrain.client.visual.BogeyPantographVisual;
+import com.example.bullettrain.client.visual.HighSpeedTrackRenderer;
+import com.example.bullettrain.client.visual.HighSpeedTrackVisual;
+import com.example.bullettrain.registry.ModBlockEntities;
+import com.example.bullettrain.track.ClientTrackUiHook;
+import com.simibubi.create.content.trains.bogey.BogeyBlockEntityRenderer;
+import dev.engine_room.flywheel.lib.visualization.SimpleBlockEntityVisualizer;
 import net.neoforged.api.distmarker.Dist;
-import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
-import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.gui.ConfigurationScreen;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 
-// This class will not load on dedicated servers. Accessing client side code from here is safe.
+/**
+ * Client-only entry point for Create : Bullet Train (never loaded on Dedicated Server).
+ *
+ * <p>Registers Flywheel 1.0.6 visualizers ({@link HighSpeedTrackVisual}, {@link BogeyPantographVisual}),
+ * fallback {@code BlockEntityRenderer}s, Create's {@link BogeyBlockEntityRenderer} for custom bogey tiers,
+ * and {@link ClientTrackInteractionHandler} for curved-track wrench GUI editing.
+ */
 @Mod(value = CreateBulletTrain.MODID, dist = Dist.CLIENT)
-// You can use EventBusSubscriber to automatically register all static methods in the class annotated with @SubscribeEvent
-@EventBusSubscriber(modid = CreateBulletTrain.MODID, value = Dist.CLIENT)
 public class CreateBulletTrainClient {
-    public CreateBulletTrainClient(ModContainer container) {
-        // Allows NeoForge to create a config screen for this mod's configs.
-        // The config screen is accessed by going to the Mods screen > clicking on your mod > clicking on config.
-        // Do not forget to add translations for your config options to the en_us.json file.
+
+    public CreateBulletTrainClient(IEventBus modEventBus, ModContainer container) {
         container.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
+        modEventBus.addListener(this::onClientSetup);
+        modEventBus.addListener(this::onRegisterRenderers);
     }
 
-    @SubscribeEvent
-    static void onClientSetup(FMLClientSetupEvent event) {
-        // Some client setup code
-        CreateBulletTrain.LOGGER.info("HELLO FROM CLIENT SETUP");
-        CreateBulletTrain.LOGGER.info("MINECRAFT NAME >> {}", Minecraft.getInstance().getUser().getName());
+    private void onClientSetup(FMLClientSetupEvent event) {
+        event.enqueueWork(() -> {
+            SimpleBlockEntityVisualizer.builder(ModBlockEntities.HIGH_SPEED_TRACK.get())
+                    .factory(HighSpeedTrackVisual::new)
+                    .skipVanillaRender(be -> true)
+                    .apply();
+
+            SimpleBlockEntityVisualizer.builder(ModBlockEntities.BOGEY_PANTOGRAPH.get())
+                    .factory(BogeyPantographVisual::new)
+                    .skipVanillaRender(be -> true)
+                    .apply();
+
+            ClientTrackUiHook.registerOpener(ClientTrackInteractionHandler::openCantConfig);
+            ClientTrackInteractionHandler.register();
+            CreateBulletTrain.LOGGER.info("[Phase1B] Registered Flywheel track/pantograph visuals and CantConfigScreen handler");
+        });
+    }
+
+    private void onRegisterRenderers(EntityRenderersEvent.RegisterRenderers event) {
+        event.registerBlockEntityRenderer(ModBlockEntities.HIGH_SPEED_TRACK.get(), HighSpeedTrackRenderer::new);
+        event.registerBlockEntityRenderer(ModBlockEntities.BULLET_TRAIN_BOGEY.get(), BogeyBlockEntityRenderer::new);
+        event.registerBlockEntityRenderer(ModBlockEntities.BOGEY_PANTOGRAPH.get(), BogeyPantographRenderer::new);
     }
 }

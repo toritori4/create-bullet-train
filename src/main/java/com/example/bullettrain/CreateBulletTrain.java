@@ -7,6 +7,12 @@ import com.example.bullettrain.control.Phase0aOrchestrator;
 import com.example.bullettrain.debug.Phase0aCommands;
 import com.example.bullettrain.debug.Phase0bCommands;
 import com.example.bullettrain.debug.Phase1aCommands;
+import com.example.bullettrain.debug.Phase1bCommands;
+import com.example.bullettrain.network.ModNetworking;
+import com.example.bullettrain.registry.ModBlockEntities;
+import com.example.bullettrain.registry.ModBlocks;
+import com.example.bullettrain.registry.ModCreativeTabs;
+import com.example.bullettrain.registry.ModItems;
 import com.mojang.logging.LogUtils;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -19,10 +25,11 @@ import org.slf4j.Logger;
 /**
  * Create : Bullet Train ({@code bullet_train}) entry point.
  *
- * <p>Phase 0A + Phase 0B + Phase 1 Stage 1A scope (ZERO Mixins): safety stopping envelope,
- * multi-car consist management &amp; 3-point chunk compression with Sticky Permit, Sable/Loconautics
- * synchronous multi-car physics boundary bridge, non-blocking CEE 1.1.4 async circuit bridge with
- * 2-pantograph + {@code HvBusCoupler} 2-stage BBM, telemetry loggers, and debug commands.
+ * <p>Phase 0A + Phase 0B + Phase 1 (Stage 1A &amp; Stage 1B): safety stopping envelope, multi-car consist
+ * management &amp; 3-point chunk compression with Sticky Permit, Sable/Loconautics synchronous multi-car
+ * physics boundary bridge, non-blocking CEE 1.1.4 async circuit bridge with 2-pantograph + {@code HvBusCoupler}
+ * 2-stage BBM, High-Speed Slab Track with continuous 1-hop cant &amp; Flywheel visuals, Passive/Active tilting
+ * bogeys &amp; hunting limit, telemetry loggers, and debug commands.
  */
 @Mod(CreateBulletTrain.MODID)
 public class CreateBulletTrain {
@@ -33,25 +40,34 @@ public class CreateBulletTrain {
     private final Phase0aCommands phase0aCommands;
     private final Phase0bCommands phase0bCommands;
     private final Phase1aCommands phase1aCommands;
+    private final Phase1bCommands phase1bCommands;
 
     public CreateBulletTrain(IEventBus modEventBus, ModContainer modContainer) {
         modContainer.registerConfig(ModConfig.Type.COMMON, Phase0aConfig.SPEC, "bullet_train-phase0a.toml");
         modContainer.registerConfig(ModConfig.Type.COMMON, Phase0bConfig.SPEC, "bullet_train-phase0b.toml");
         modContainer.registerConfig(ModConfig.Type.COMMON, Phase1Config.SPEC, "bullet_train-phase1.toml");
 
+        ModBlocks.register(modEventBus);
+        ModBlockEntities.register(modEventBus);
+        ModItems.register(modEventBus);
+        ModCreativeTabs.register(modEventBus);
+
         this.phase0aOrchestrator = new Phase0aOrchestrator();
         this.phase0aCommands = new Phase0aCommands(this.phase0aOrchestrator);
         this.phase0bCommands = new Phase0bCommands(this.phase0aOrchestrator);
         this.phase1aCommands = new Phase1aCommands(this.phase0aOrchestrator);
+        this.phase1bCommands = new Phase1bCommands(this.phase0aOrchestrator);
 
         modEventBus.addListener(this::onCommonSetup);
+        modEventBus.addListener(ModNetworking::onRegisterPayloadHandlers);
 
         this.phase0aOrchestrator.registerEvents();
         NeoForge.EVENT_BUS.addListener(this.phase0aCommands::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(this.phase0bCommands::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(this.phase1aCommands::onRegisterCommands);
+        NeoForge.EVENT_BUS.addListener(this.phase1bCommands::onRegisterCommands);
 
-        LOGGER.info("[Phase1A] Initialized Create : Bullet Train ({})", MODID);
+        LOGGER.info("[Phase1B] Initialized Create : Bullet Train ({})", MODID);
     }
 
     private void onCommonSetup(FMLCommonSetupEvent event) {

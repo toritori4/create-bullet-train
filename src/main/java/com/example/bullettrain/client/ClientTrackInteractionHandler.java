@@ -1,0 +1,148 @@
+package com.example.bullettrain.client;
+
+import com.example.bullettrain.client.gui.CantConfigScreen;
+import com.example.bullettrain.network.ClientCarriageVisualCache;
+import com.example.bullettrain.client.visual.ClientVisualRollTracker;
+import com.example.bullettrain.track.ClientTrackCantCache;
+import com.example.bullettrain.track.HighSpeedTrackBlockEntity;
+import com.example.bullettrain.track.TrackEdgeKey;
+import com.simibubi.create.AllItems;
+import com.simibubi.create.content.trains.track.BezierConnection;
+import com.simibubi.create.content.trains.track.TrackBlockEntity;
+import com.simibubi.create.content.trains.track.TrackBlockOutline;
+import dev.engine_room.flywheel.lib.visualization.VisualizationHelper;
+import java.util.Map;
+import java.util.Set;
+import javax.annotation.Nullable;
+import net.createmod.catnip.gui.ScreenOpener;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
+import net.neoforged.neoforge.client.event.InputEvent;
+import net.neoforged.neoforge.common.NeoForge;
+
+/**
+ * Client-side interaction &amp; Flywheel re-bake coordinator for {@code HighSpeedTrackBlock}
+ * (Phase 1 Probe Report §2.3, §3.1):
+ * <ul>
+ *   <li>Intercepts non-shift wrench right-click on curved {@code HighSpeedTrackBlockEntity} spans via
+ *       {@link InputEvent.InteractionKeyMappingTriggered} + {@link TrackBlockOutline#result} (ZERO Mixins).</li>
+ *   <li>Opens {@link CantConfigScreen} for both direct block clicks and curved span clicks.</li>
+ *   <li>Listens for {@link ClientTrackCantCache} sync updates and invokes {@link VisualizationHelper#queueUpdate}
+ *       on affected {@link HighSpeedTrackBlockEntity} instances (zero BlockState mutations).</li>
+ * </ul>
+ */
+public final class ClientTrackInteractionHandler {
+    private static boolean registered;
+
+    private ClientTrackInteractionHandler() {
+    }
+
+    public static void register() {
+        if (registered) {
+            return;
+        }
+        NeoForge.EVENT_BUS.addListener(ClientTrackInteractionHandler::onInteractionInput);
+        NeoForge.EVENT_BUS.addListener(ClientTrackInteractionHandler::onClientLogout);
+        ClientTrackCantCache.setUpdateListener(ClientTrackInteractionHandler::onTrackCantSynced);
+        registered = true;
+    }
+
+    public static void openCantConfig(Level level, BlockPos anchorPos, @Nullable BezierConnection preferredConnection) {
+        if (level == null || !level.isClientSide) {
+            return;
+        }
+        BlockEntity be = level.getBlockEntity(anchorPos);
+        BezierConnection chosen = preferredConnection;
+        if (chosen == null && be instanceof TrackBlockEntity tbe) {
+            for (BezierConnection bc : tbe.getConnections().values()) {
+                if (bc != null) {
+                    chosen = bc;
+                    if (bc.isPrimary()) {
+                        break;
+                    }
+                }
+            }
+        }
+        TrackEdgeKey key;
+        if (chosen != null) {
+            key = TrackEdgeKey.fromBezier(level.dimension(), chosen);
+        } else {
+            // Straight track block clicked without BezierConnection -> key centered on block pos
+            key = new TrackEdgeKey(
+                    level.dimension().location(),
+                    anchorPos.getX() * 2, anchorPos.getY() * 2, anchorPos.getZ() * 2, 0,
+                    anchorPos.getX() * 2, anchorPos.getY() * 2, anchorPos.getZ() * 2, 0
+            );
+        }
+        ScreenOpener.open(new CantConfigScreen(level, anchorPos, key, chosen));
+    }
+
+    private static void onInteractionInput(InputEvent.InteractionKeyMappingTriggered event) {
+        if (!event.isUseItem()) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        LocalPlayer player = mc.player;
+        Level level = mc.level;
+        if (player == null || level == null || player.isShiftKeyDown()) {
+            return;
+        }
+        if (!AllItems.WRENCH.isIn(player.getMainHandItem())) {
+            return;
+        }
+        TrackBlockOutline.BezierPointSelection selection = TrackBlockOutline.result;
+        if (selection == null) {
+            return;
+        }
+        TrackBlockEntity tbe = selection.blockEntity();
+        if (!(tbe instanceof HighSpeedTrackBlockEntity)) {
+            return;
+        }
+        BezierConnection bc = tbe.getConnections().get(selection.loc().curveTarget());
+        if (bc == null) {
+            return;
+        }
+        event.setCanceled(true);
+        event.setSwingHand(true);
+        openCantConfig(level, tbe.getBlockPos(), bc);
+    }
+
+    private static void onTrackCantSynced(Set<TrackEdgeKey> updatedKeys) {
+        Minecraft mc = Minecraft.getInstance();
+        Level level = mc.level;
+        if (level == null) {
+            return;
+        }
+        Map<BlockPos, TrackBlockEntity> tracksWithTurns = TrackBlockOutline.TRACKS_WITH_TURNS.get(level);
+        if (tracksWithTurns == null || tracksWithTurns.isEmpty()) {
+            return;
+        }
+        for (TrackBlockEntity tbe : tracksWithTurns.values()) {
+            if (!(tbe instanceof HighSpeedTrackBlockEntity hstBe) || hstBe.isRemoved()) {
+                continue;
+            }
+            boolean needsUpdate = updatedKeys.isEmpty();
+            if (!needsUpdate) {
+                for (BezierConnection bc : hstBe.getConnections().values()) {
+                    if (bc != null && updatedKeys.contains(TrackEdgeKey.fromBezier(level.dimension(), bc))) {
+                        needsUpdate = true;
+                        break;
+                    }
+                }
+            }
+            if (needsUpdate) {
+                VisualizationHelper.queueUpdate(hstBe);
+            }
+        }
+    }
+
+    private static void onClientLogout(ClientPlayerNetworkEvent.LoggingOut event) {
+        ClientTrackCantCache.clear();
+        ClientCarriageVisualCache.clear();
+        ClientVisualRollTracker.clear();
+    }
+}

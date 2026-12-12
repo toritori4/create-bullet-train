@@ -8,6 +8,7 @@ import com.simibubi.create.content.trains.entity.TravellingPoint;
 import com.simibubi.create.content.trains.graph.TrackEdge;
 import com.simibubi.create.content.trains.graph.TrackGraph;
 import com.simibubi.create.content.trains.graph.TrackNode;
+import net.createmod.catnip.data.Couple;
 import dev.ryanhcode.sable.companion.math.BoundingBox3d;
 import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
@@ -655,6 +656,40 @@ public final class TrackCursor {
             return null;
         }
         return fromSecond.get(edge.node1);
+    }
+
+    /**
+     * Turnout-aware continuation edge resolver (Phase 1 Stage 1B, Spec v1.2 §4.2):
+     * prefers any reserved/planned route in {@link RailCarriage#remainingPath()} before falling back
+     * to the straightest valid continuation edge via {@link #findNextStraightEdge(TrackGraph, DirectedTrackEdge)}.
+     */
+    @Nullable
+    public static DirectedTrackEdge findNextEdgeForConsist(
+            TrackGraph graph,
+            DirectedTrackEdge current,
+            @Nullable RailCarriage carriage
+    ) {
+        Map<TrackNode, TrackEdge> outgoing = graph.getConnectionsFrom(current.toNode());
+        if (outgoing == null || outgoing.isEmpty()) {
+            return null;
+        }
+        if (carriage != null) {
+            List<Couple<TrackNode>> path = carriage.remainingPath();
+            if (path != null && !path.isEmpty()) {
+                for (Couple<TrackNode> step : path) {
+                    if (step == null || step.getFirst() == null || step.getSecond() == null) {
+                        continue;
+                    }
+                    if (step.getFirst().getLocation().equals(current.toLocation())) {
+                        TrackEdge planned = outgoing.get(step.getSecond());
+                        if (planned != null && !planned.isInterDimensional() && current.edge().canTravelTo(planned)) {
+                            return new DirectedTrackEdge(planned);
+                        }
+                    }
+                }
+            }
+        }
+        return findNextStraightEdge(graph, current);
     }
 
     /**
