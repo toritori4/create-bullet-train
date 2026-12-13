@@ -41,8 +41,8 @@ import net.minecraft.world.phys.Vec3;
  * </ol>
  */
 public final class CantConfigScreen extends AbstractSimiScreen {
-    private static final int WINDOW_W = 246;
-    private static final int WINDOW_H = 164;
+    private static final int WINDOW_W = 264;
+    private static final int WINDOW_H = 166;
 
     private final Level level;
     private final BlockPos anchorPos;
@@ -131,10 +131,10 @@ public final class CantConfigScreen extends AbstractSimiScreen {
 
         // 1. Cant angle scroll input (-12.0 deg .. +12.0 deg in 0.5 deg steps)
         this.cantLabel = new Label(x + 124, y + 31, Component.empty()).withShadow();
-        this.cantScroll = new ScrollInput(x + 118, y + 26, 70, 18)
+        this.cantScroll = new ScrollInput(x + 118, y + 26, 76, 18)
                 .withRange(-maxHalfDeg, maxHalfDeg + 1)
                 .withShiftStep(4)
-                .titled(Component.literal("Cant Angle (deg)"))
+                .titled(Component.translatable("gui.bullet_train.cant_config.cant_angle.title"))
                 .format(v -> Component.literal(String.format(Locale.ROOT, "%+.1f\u00B0", v * 0.5)))
                 .writingTo(this.cantLabel)
                 .calling(v -> {
@@ -147,10 +147,10 @@ public final class CantConfigScreen extends AbstractSimiScreen {
 
         // 2. Transition length Lt scroll input (2..64 blocks)
         this.transitionLabel = new Label(x + 124, y + 55, Component.empty()).withShadow();
-        this.transitionScroll = new ScrollInput(x + 118, y + 50, 70, 18)
+        this.transitionScroll = new ScrollInput(x + 118, y + 50, 76, 18)
                 .withRange(2, 65)
                 .withShiftStep(4)
-                .titled(Component.literal("Transition Length L_t (blocks)"))
+                .titled(Component.translatable("gui.bullet_train.cant_config.transition_length.title"))
                 .format(v -> Component.literal(v + " b"))
                 .writingTo(this.transitionLabel)
                 .calling(v -> {
@@ -162,13 +162,13 @@ public final class CantConfigScreen extends AbstractSimiScreen {
 
         // 3. Boundary continuity mode selector (AUTO / ZERO / CONTINUOUS)
         this.boundaryLabel = new Label(x + 124, y + 79, Component.empty()).withShadow();
-        this.boundaryScroll = (SelectionScrollInput) new SelectionScrollInput(x + 118, y + 74, 114, 18)
+        this.boundaryScroll = (SelectionScrollInput) new SelectionScrollInput(x + 118, y + 74, 134, 18)
                 .forOptions(List.of(
-                        Component.literal("Auto (Continuous)"),
-                        Component.literal("Zero (Reset 0\u00B0)"),
-                        Component.literal("Continuous")
+                        Component.translatable("gui.bullet_train.cant_config.mode.auto"),
+                        Component.translatable("gui.bullet_train.cant_config.mode.zero"),
+                        Component.translatable("gui.bullet_train.cant_config.mode.continuous")
                 ))
-                .titled(Component.literal("Boundary Continuity Mode"))
+                .titled(Component.translatable("gui.bullet_train.cant_config.boundary_mode.title"))
                 .writingTo(this.boundaryLabel)
                 .calling(ord -> {
                     this.boundaryMode = CantEdgeConfig.BoundaryMode.fromOrdinalSafe(ord);
@@ -178,8 +178,11 @@ public final class CantConfigScreen extends AbstractSimiScreen {
         this.boundaryScroll.onChanged();
 
         // 4. Auto equilibrium cant button
-        this.autoButton = new IconButton(x + 194, y + 26, AllIcons.I_REFRESH);
-        this.autoButton.setToolTip(Component.literal("Auto: Equilibrium Cant for " + String.format(Locale.ROOT, "%.0f b/s", Phase1Config.cantDesignSpeedBps())));
+        this.autoButton = new IconButton(x + 200, y + 26, AllIcons.I_REFRESH);
+        this.autoButton.setToolTip(Component.translatable(
+                "gui.bullet_train.cant_config.auto_equilibrium",
+                String.format(Locale.ROOT, "%.0f", Phase1Config.cantDesignSpeedBps())
+        ));
         this.autoButton.withCallback(() -> {
             double eqRad = CantMath.equilibriumCantRad(
                     this.sampledMeanSignedCurv,
@@ -195,7 +198,7 @@ public final class CantConfigScreen extends AbstractSimiScreen {
         });
 
         // 5. Continuous curve batch-apply toggle button
-        this.continuousButton = new IconButton(x + 194, y + 50, AllIcons.I_ACTIVE);
+        this.continuousButton = new IconButton(x + 200, y + 50, AllIcons.I_ACTIVE);
         this.continuousButton.green = this.applyContinuousCurve;
         updateContinuousTooltip();
         this.continuousButton.withCallback(() -> {
@@ -207,11 +210,11 @@ public final class CantConfigScreen extends AbstractSimiScreen {
 
         // 6. Confirm / Cancel buttons
         this.confirmButton = new IconButton(x + WINDOW_W - 28, y + WINDOW_H - 26, AllIcons.I_CONFIRM);
-        this.confirmButton.setToolTip(Component.literal("Apply & Sync to Server"));
+        this.confirmButton.setToolTip(Component.translatable("gui.bullet_train.cant_config.confirm"));
         this.confirmButton.withCallback(this::confirmAndSend);
 
         this.cancelButton = new IconButton(x + WINDOW_W - 52, y + WINDOW_H - 26, AllIcons.I_CONFIG_DISCARD);
-        this.cancelButton.setToolTip(Component.literal("Cancel"));
+        this.cancelButton.setToolTip(Component.translatable("gui.bullet_train.cant_config.cancel"));
         this.cancelButton.withCallback(this::onClose);
 
         addRenderableWidgets(
@@ -232,10 +235,10 @@ public final class CantConfigScreen extends AbstractSimiScreen {
     }
 
     private void updateContinuousTooltip() {
-        this.continuousButton.setToolTip(Component.literal(
+        this.continuousButton.setToolTip(Component.translatable(
                 this.applyContinuousCurve
-                        ? "Batch Apply: Entire Same-Direction Curve (ON)"
-                        : "Batch Apply: Single Edge Only (OFF)"
+                        ? "gui.bullet_train.cant_config.batch_on"
+                        : "gui.bullet_train.cant_config.batch_off"
         ));
     }
 
@@ -350,16 +353,16 @@ public final class CantConfigScreen extends AbstractSimiScreen {
         graphics.fill(x, y, x + WINDOW_W, y + 18, 0xFF333B4A);
         graphics.renderOutline(x, y, WINDOW_W, WINDOW_H, 0xFFCBA052);
 
-        graphics.drawString(font, "High-Speed Track Cant Configuration", x + 8, y + 5, 0xFFF5E6C4, true);
+        graphics.drawString(font, this.title, x + 8, y + 5, 0xFFF5E6C4, true);
 
-        graphics.drawString(font, "Cant Angle:", x + 10, y + 31, 0xFFD8DEE9, false);
-        graphics.drawString(font, "Transition L_t:", x + 10, y + 55, 0xFFD8DEE9, false);
-        graphics.drawString(font, "Boundary Mode:", x + 10, y + 79, 0xFFD8DEE9, false);
+        graphics.drawString(font, Component.translatable("gui.bullet_train.cant_config.cant_angle"), x + 10, y + 31, 0xFFD8DEE9, false);
+        graphics.drawString(font, Component.translatable("gui.bullet_train.cant_config.transition_length"), x + 10, y + 55, 0xFFD8DEE9, false);
+        graphics.drawString(font, Component.translatable("gui.bullet_train.cant_config.boundary_mode"), x + 10, y + 79, 0xFFD8DEE9, false);
 
         // Input box frames
-        graphics.renderOutline(x + 118, y + 26, 70, 18, 0xFF6B778D);
-        graphics.renderOutline(x + 118, y + 50, 70, 18, 0xFF6B778D);
-        graphics.renderOutline(x + 118, y + 74, 114, 18, 0xFF6B778D);
+        graphics.renderOutline(x + 118, y + 26, 76, 18, 0xFF6B778D);
+        graphics.renderOutline(x + 118, y + 50, 76, 18, 0xFF6B778D);
+        graphics.renderOutline(x + 118, y + 74, 134, 18, 0xFF6B778D);
 
         // Engineering telemetry summary
         CantEdgeConfig previewCfg = buildTentativePreviewConfig();
@@ -372,26 +375,34 @@ public final class CantConfigScreen extends AbstractSimiScreen {
         double liftY = CantMath.innerRailLiftBlocks(previewCfg.midCantRad());
 
         int infoY = y + 101;
-        String line1 = String.format(
-                Locale.ROOT,
-                "R: %s   Len: %.1fb   Lift: +%.2fb",
-                Double.isFinite(radius) ? String.format(Locale.ROOT, "%.1fb", radius) : "Straight",
-                this.edgeLength,
-                liftY
+        Component radiusComp = Double.isFinite(radius)
+                ? Component.literal(String.format(Locale.ROOT, "%.1fb", radius))
+                : Component.translatable("gui.bullet_train.cant_config.straight");
+        Component rollLimComp = Double.isFinite(rollSpeedLim)
+                ? Component.literal(String.format(Locale.ROOT, "%.1f b/s", rollSpeedLim))
+                : Component.translatable("gui.bullet_train.cant_config.unlimited");
+        Component curveLimComp = Double.isFinite(curveSpeedLim)
+                ? Component.literal(String.format(Locale.ROOT, "%.1f b/s", curveSpeedLim))
+                : Component.translatable("gui.bullet_train.cant_config.unlimited");
+
+        Component line1 = Component.translatable(
+                "gui.bullet_train.cant_config.info_geom",
+                radiusComp,
+                String.format(Locale.ROOT, "%.1f", this.edgeLength),
+                String.format(Locale.ROOT, "%.2f", liftY)
         );
-        String line2 = String.format(
-                Locale.ROOT,
-                "Roll-Rate Limit: %s   Curve Limit: %s",
-                Double.isFinite(rollSpeedLim) ? String.format(Locale.ROOT, "%.1f b/s", rollSpeedLim) : "Unlimited",
-                Double.isFinite(curveSpeedLim) ? String.format(Locale.ROOT, "%.1f b/s", curveSpeedLim) : "Unlimited"
+        Component line2 = Component.translatable(
+                "gui.bullet_train.cant_config.info_limits",
+                rollLimComp,
+                curveLimComp
         );
         graphics.drawString(font, line1, x + 10, infoY, 0xFF9BE7FF, false);
         graphics.drawString(font, line2, x + 10, infoY + 12, 0xFFFFD479, false);
 
         if (previewCfg.anyTurnoutOrIntersection()) {
-            graphics.drawString(font, "Turnout / Intersection detected: 0\u00B0 cant forced at junction.", x + 10, infoY + 26, 0xFFFF7B7B, false);
+            graphics.drawString(font, Component.translatable("gui.bullet_train.cant_config.turnout_warning"), x + 10, infoY + 26, 0xFFFF7B7B, false);
         } else {
-            graphics.drawString(font, "Scroll values to preview live cant in world.", x + 10, infoY + 26, 0xFFA5B1C2, false);
+            graphics.drawString(font, Component.translatable("gui.bullet_train.cant_config.hint"), x + 10, infoY + 26, 0xFFA5B1C2, false);
         }
     }
 }
