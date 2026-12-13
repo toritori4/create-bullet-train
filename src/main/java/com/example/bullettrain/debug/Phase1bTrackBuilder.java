@@ -43,7 +43,6 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class Phase1bTrackBuilder {
     private static final ResourceLocation CREATE_TRACK_ID = ResourceLocation.fromNamespaceAndPath("create", "track");
-    private static final double INV_SQRT2 = 1.0 / Math.sqrt(2.0);
 
     public record CourseResult(
             String courseName,
@@ -73,39 +72,40 @@ public final class Phase1bTrackBuilder {
         int y = origin.getY();
         int z0 = origin.getZ();
 
-        // 1. Lead-in straight XO: x0 .. x0 + 120 (z = z0)
         int curveStartX = x0 + 120;
-        placeStraightX(level, trackBlock, x0, y, z0, 121);
-
-        // 2. Two-edge continuous 90-degree grand curve (R ~= 60 b):
-        //    Edge 1: (curveStartX, y, z0) [XO, +X] -> (curveStartX + 42, y, z0 + 18) [PD, (+1,+1)/sqrt2]
-        //    Edge 2: (curveStartX + 42, y, z0 + 18) [PD] -> (curveStartX + 60, y, z0 + 60) [ZO, +Z]
         BlockPos pStart = new BlockPos(curveStartX, y, z0);
         BlockPos pMid = new BlockPos(curveStartX + 42, y, z0 + 18);
         BlockPos pCurveEnd = new BlockPos(curveStartX + 60, y, z0 + 60);
+        BlockPos turnoutPos = new BlockPos(pCurveEnd.getX(), y, pCurveEnd.getZ() + 50);
+        BlockPos sidingEnd = new BlockPos(turnoutPos.getX() + 14, y, turnoutPos.getZ() + 36);
 
         ensureGroundArea(level, Math.min(x0, curveStartX) - 4, curveStartX + 90, y, z0 - 4, z0 + 210);
+        clearTrackEndpoints(level, pStart, pMid, pCurveEnd, turnoutPos, sidingEnd);
 
+        // 1. Lead-in straight XO: x0 .. x0 + 120 (z = z0)
+        placeStraightX(level, trackBlock, x0, y, z0, 121);
+
+        // 2. Two-edge continuous 90-degree grand curve (R ~= 60 b):
+        //    Edge 1: (curveStartX, y, z0) [XO, rawAxis (+1,0,0)] -> (curveStartX + 42, y, z0 + 18) [PD, rawAxis (-1,0,-1)]
+        //    Edge 2: (curveStartX + 42, y, z0 + 18) [PD, rawAxis (+1,0,+1)] -> (curveStartX + 60, y, z0 + 60) [ZO, rawAxis (0,0,-1)]
         connectBezier(
                 level,
                 trackBlock,
                 mat,
                 pStart, TrackShape.XO, new Vec3(1.0, 0.0, 0.0),
-                pMid, TrackShape.PD, new Vec3(-INV_SQRT2, 0.0, -INV_SQRT2)
+                pMid, TrackShape.PD, new Vec3(-1.0, 0.0, -1.0)
         );
         connectBezier(
                 level,
                 trackBlock,
                 mat,
-                pMid, TrackShape.PD, new Vec3(INV_SQRT2, 0.0, INV_SQRT2),
+                pMid, TrackShape.PD, new Vec3(1.0, 0.0, 1.0),
                 pCurveEnd, TrackShape.ZO, new Vec3(0.0, 0.0, -1.0)
         );
 
         // 3. Straight ZO after curve: z0 + 60 .. z0 + 190, with degree-3 turnout at z0 + 110
         placeStraightZ(level, trackBlock, pCurveEnd.getX(), y, pCurveEnd.getZ(), 131);
 
-        BlockPos turnoutPos = new BlockPos(pCurveEnd.getX(), y, pCurveEnd.getZ() + 50);
-        BlockPos sidingEnd = new BlockPos(turnoutPos.getX() + 14, y, turnoutPos.getZ() + 36);
         connectBezier(
                 level,
                 trackBlock,
@@ -115,10 +115,12 @@ public final class Phase1bTrackBuilder {
         );
         placeStraightZ(level, trackBlock, sidingEnd.getX(), y, sidingEnd.getZ(), 24);
 
-        // 4. Register all segments into Create's TrackGraph
+        // 4. Register all segments and curve endpoints into Create's TrackGraph
         TrackGraph graph = propagateLineX(level, trackBlock, x0, y, z0, 121);
-        TrackGraph g2 = TrackPropagator.onRailAdded(level, pMid, level.getBlockState(pMid));
-        if (g2 != null) graph = g2;
+        for (BlockPos ep : new BlockPos[]{pStart, pMid, pCurveEnd, turnoutPos, sidingEnd}) {
+            TrackGraph g = TrackPropagator.onRailAdded(level, ep, level.getBlockState(ep));
+            if (g != null) graph = g;
+        }
         TrackGraph g3 = propagateLineZ(level, trackBlock, pCurveEnd.getX(), y, pCurveEnd.getZ(), 131);
         if (g3 != null) graph = g3;
         TrackGraph g4 = propagateLineZ(level, trackBlock, sidingEnd.getX(), y, sidingEnd.getZ(), 24);
@@ -167,36 +169,39 @@ public final class Phase1bTrackBuilder {
         int z0 = origin.getZ();
 
         int curveStartX = x0 + 100;
+        BlockPos pStart = new BlockPos(curveStartX, y, z0);
+        BlockPos pMid = new BlockPos(curveStartX + 23, y, z0 + 9);
+        BlockPos pCurveEnd = new BlockPos(curveStartX + 32, y, z0 + 32);
+
         ensureGroundArea(level, x0 - 4, curveStartX + 50, y, z0 - 4, z0 + 150);
+        clearTrackEndpoints(level, pStart, pMid, pCurveEnd);
 
         placeStraightX(level, trackBlock, x0, y, z0, 101);
 
         // Tighter conventional un-canted curve (R ~= 32 b):
         //   (curveStartX, y, z0) [XO] -> (+23, +9) [PD] -> (+32, +32) [ZO]
-        BlockPos pStart = new BlockPos(curveStartX, y, z0);
-        BlockPos pMid = new BlockPos(curveStartX + 23, y, z0 + 9);
-        BlockPos pCurveEnd = new BlockPos(curveStartX + 32, y, z0 + 32);
-
         connectBezier(
                 level,
                 trackBlock,
                 mat,
                 pStart, TrackShape.XO, new Vec3(1.0, 0.0, 0.0),
-                pMid, TrackShape.PD, new Vec3(-INV_SQRT2, 0.0, -INV_SQRT2)
+                pMid, TrackShape.PD, new Vec3(-1.0, 0.0, -1.0)
         );
         connectBezier(
                 level,
                 trackBlock,
                 mat,
-                pMid, TrackShape.PD, new Vec3(INV_SQRT2, 0.0, INV_SQRT2),
+                pMid, TrackShape.PD, new Vec3(1.0, 0.0, 1.0),
                 pCurveEnd, TrackShape.ZO, new Vec3(0.0, 0.0, -1.0)
         );
 
         placeStraightZ(level, trackBlock, pCurveEnd.getX(), y, pCurveEnd.getZ(), 101);
 
         TrackGraph graph = propagateLineX(level, trackBlock, x0, y, z0, 101);
-        TrackGraph g2 = TrackPropagator.onRailAdded(level, pMid, level.getBlockState(pMid));
-        if (g2 != null) graph = g2;
+        for (BlockPos ep : new BlockPos[]{pStart, pMid, pCurveEnd}) {
+            TrackGraph g = TrackPropagator.onRailAdded(level, ep, level.getBlockState(ep));
+            if (g != null) graph = g;
+        }
         TrackGraph g3 = propagateLineZ(level, trackBlock, pCurveEnd.getX(), y, pCurveEnd.getZ(), 101);
         if (g3 != null) graph = g3;
 
@@ -237,7 +242,11 @@ public final class Phase1bTrackBuilder {
                 }
                 for (TrackEdge edge : out.values()) {
                     if (edge != null && edge.isTurn() && ModTrackMaterials.isHighSpeedSlabEdge(edge)) {
-                        cantData.setEdgeCant(level, graph, edge, cantRad, transitionLength, mode, false, false);
+                        var curv = com.example.bullettrain.api.CantMath.analyzeEdgeCurvature(edge);
+                        double signedCant = Math.abs(curv.meanSignedCurvature()) > com.example.bullettrain.api.CantMath.CURVATURE_EPS
+                                ? Math.copySign(Math.abs(cantRad), curv.meanSignedCurvature())
+                                : cantRad;
+                        cantData.setEdgeCant(level, graph, edge, signedCant, transitionLength, mode, false, false);
                         updatedCurves++;
                     }
                 }
@@ -246,16 +255,31 @@ public final class Phase1bTrackBuilder {
         return updatedCurves;
     }
 
+    private static void clearTrackEndpoints(ServerLevel level, BlockPos... positions) {
+        for (BlockPos pos : positions) {
+            if (level.getBlockEntity(pos) instanceof TrackBlockEntity be) {
+                be.removeInboundConnections(false);
+            }
+            BlockState old = level.getBlockState(pos);
+            if (!old.isAir()) {
+                level.removeBlock(pos, false);
+                if (old.getBlock() instanceof TrackBlock) {
+                    TrackPropagator.onRailRemoved(level, pos, old);
+                }
+            }
+        }
+    }
+
     private static void connectBezier(
             ServerLevel level,
             TrackBlock trackBlock,
             TrackMaterial material,
             BlockPos pos1,
             TrackShape shape1,
-            Vec3 axis1,
+            Vec3 rawAxis1,
             BlockPos pos2,
             TrackShape shape2,
-            Vec3 axis2
+            Vec3 rawAxis2
     ) {
         BlockState state1 = trackBlock.defaultBlockState()
                 .setValue(TrackBlock.SHAPE, shape1)
@@ -266,17 +290,23 @@ public final class Phase1bTrackBuilder {
                 .setValue(TrackBlock.HAS_BE, true)
                 .setValue(BlockStateProperties.WATERLOGGED, false);
 
-        level.setBlock(pos1, state1, Block.UPDATE_ALL);
-        level.setBlock(pos2, state2, Block.UPDATE_ALL);
+        // Preserve existing TrackBlockEntity when a junction block hosts two curves (e.g. pMid)
+        if (!level.getBlockState(pos1).equals(state1)) {
+            level.setBlock(pos1, state1, Block.UPDATE_ALL);
+        }
+        if (!level.getBlockState(pos2).equals(state2)) {
+            level.setBlock(pos2, state2, Block.UPDATE_ALL);
+        }
 
-        Vec3 start1 = Vec3.atBottomCenterOf(pos1);
-        Vec3 start2 = Vec3.atBottomCenterOf(pos2);
+        // Exact Create TrackPlacement curve-start convention: block edge face via getCurveStart + normalized axes
+        Vec3 start1 = trackBlock.getCurveStart(level, pos1, state1, rawAxis1);
+        Vec3 start2 = trackBlock.getCurveStart(level, pos2, state2, rawAxis2);
         Vec3 up = new Vec3(0.0, 1.0, 0.0);
 
         BezierConnection primary = new BezierConnection(
                 Couple.create(pos1, pos2),
                 Couple.create(start1, start2),
-                Couple.create(axis1, axis2),
+                Couple.create(rawAxis1.normalize(), rawAxis2.normalize()),
                 Couple.create(up, up),
                 true,
                 false,

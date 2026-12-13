@@ -51,6 +51,8 @@ import net.minecraft.world.phys.Vec3;
 public final class HighSpeedTrackSavedData extends SavedData {
     private static final String DATA_NAME = "bullet_train_high_speed_track";
     private static final double ALIGN_DOT_THRESHOLD = 0.875;
+    /** Maximum length of Create's single-TrackBlock junction bridge edge (1.0 ortho / sqrt(2) ~= 1.414 diag). */
+    private static final double JUNCTION_BRIDGE_MAX_LEN = 2.0;
 
     private final Map<TrackEdgeKey, CantEdgeConfig> entries = new HashMap<>();
     private int lastOneHopRecalcEdgeCount;
@@ -254,9 +256,27 @@ public final class HighSpeedTrackSavedData extends SavedData {
             return 0;
         }
 
-        // Collect strictly 1-hop incident canonical edges
+        // Collect strictly 1-hop incident canonical edges (plus transparent 1-block Create junction bridges)
         Map<TrackEdgeKey, TrackEdge> oneHopEdges = new LinkedHashMap<>();
+        Set<TrackNode> expandedNodes = new HashSet<>(affectedNodes);
         for (TrackNode node : affectedNodes) {
+            if (node == null) {
+                continue;
+            }
+            Map<TrackNode, TrackEdge> outgoing = graph.getConnectionsFrom(node);
+            if (outgoing == null) {
+                continue;
+            }
+            for (TrackEdge e : outgoing.values()) {
+                if (e == null || e.isInterDimensional()) {
+                    continue;
+                }
+                if (isJunctionBridgeEdge(graph, e)) {
+                    expandedNodes.add(e.node2);
+                }
+            }
+        }
+        for (TrackNode node : expandedNodes) {
             if (node == null) {
                 continue;
             }
@@ -323,24 +343,48 @@ public final class HighSpeedTrackSavedData extends SavedData {
     private CantEdgeConfig computeEdgeBoundaries(TrackGraph graph, TrackEdgeKey key, TrackEdge canonEdge) {
         CantEdgeConfig existing = entries.get(key);
         CantMath.EdgeCurvatureProfile curv = CantMath.analyzeEdgeCurvature(canonEdge);
+        Map<TrackNode, TrackEdge> degA = graph.getConnectionsFrom(canonEdge.node1);
+        Map<TrackNode, TrackEdge> degB = graph.getConnectionsFrom(canonEdge.node2);
+        boolean turnoutA = degA != null && degA.size() >= 3;
+        boolean turnoutB = degB != null && degB.size() >= 3;
         boolean hasIntersection = canonEdge.getEdgeData() != null && canonEdge.getEdgeData().hasIntersections();
 
         double rawMid = existing != null ? existing.midCantRad() : 0.0;
         double lt = existing != null ? existing.transitionLength() : Phase1Config.cantDefaultTransitionLength();
         CantEdgeConfig.BoundaryMode mode = existing != null ? existing.boundaryMode() : CantEdgeConfig.BoundaryMode.AUTO;
 
-        // Intersections and straight tracks always have 0 mid cant
-        double midCant = (hasIntersection || !canonEdge.isTurn()) ? 0.0 : rawMid;
+        // Intersections always have 0 cant
+        if (hasIntersection) {
+            return new CantEdgeConfig(0.0, 0.0, 0.0, lt, mode, turnoutA, turnoutB, true, curv.sharpestAbsCurvature(), curv.edgeLength());
+        }
 
-        Map<TrackNode, TrackEdge> connA = graph.getConnectionsFrom(canonEdge.node1);
-        Map<TrackNode, TrackEdge> connB = graph.getConnectionsFrom(canonEdge.node2);
-        boolean turnoutA = connA != null && connA.size() >= 3;
-        boolean turnoutB = connB != null && connB.size() >= 3;
+        // Single-TrackBlock junction bridge between two degree-2 same-direction canted curves:
+        // smoothly bridges (theta_in + theta_out) / 2 across the 1-block TrackBlock with zero dip to 0 deg!
+        if (isJunctionBridgeEdge(graph, canonEdge) && !turnoutA && !turnoutB) {
+            double bridgedCant = computeJunctionBridgeCant(graph, canonEdge);
+            if (Math.abs(bridgedCant) > 1.0e-5) {
+                return new CantEdgeConfig(
+                        bridgedCant,
+                        bridgedCant,
+                        bridgedCant,
+                        lt,
+                        CantEdgeConfig.BoundaryMode.AUTO,
+                        false,
+                        false,
+                        false,
+                        0.0,
+                        curv.edgeLength()
+                );
+            }
+            return new CantEdgeConfig(0.0, 0.0, 0.0, lt, mode, false, false, false, 0.0, curv.edgeLength());
+        }
+
+        double midCant = !canonEdge.isTurn() ? 0.0 : rawMid;
 
         double startCant = 0.0;
         double endCant = 0.0;
 
-        if (!hasIntersection && mode != CantEdgeConfig.BoundaryMode.ZERO && Math.abs(midCant) > 1.0e-5) {
+        if (mode != CantEdgeConfig.BoundaryMode.ZERO && Math.abs(midCant) > 1.0e-5) {
             if (!turnoutA) {
                 startCant = computeBoundaryAtNodeA(graph, canonEdge, midCant);
             }
@@ -357,97 +401,136 @@ public final class HighSpeedTrackSavedData extends SavedData {
                 mode,
                 turnoutA,
                 turnoutB,
-                hasIntersection,
+                false,
                 curv.sharpestAbsCurvature(),
                 curv.edgeLength()
         );
     }
 
     /**
-     * Boundary at {@code canonEdge.node1}: finds the unique continuation edge entering {@code node1}
-     * aligned with {@code canonEdge}'s departure tangent {@code node1 -> node2}.
+     * Returns {@code true} if {@code edge} is a single-block straight junction bridge created by Create
+     * between two consecutive {@code BezierConnection}s sharing a TrackBlock (degree 2 at both endpoints,
+     * straight, length {@code <= 2.0 b}).
      */
-    private double computeBoundaryAtNodeA(TrackGraph graph, TrackEdge canonEdge, double canonMidCant) {
-        TrackNode nodeA = canonEdge.node1;
-        Map<TrackNode, TrackEdge> fromA = graph.getConnectionsFrom(nodeA);
-        if (fromA == null || fromA.size() != 2) {
+    private static boolean isJunctionBridgeEdge(TrackGraph graph, TrackEdge edge) {
+        if (edge == null || edge.isTurn() || edge.isInterDimensional() || edge.getLength() > JUNCTION_BRIDGE_MAX_LEN) {
+            return false;
+        }
+        Map<TrackNode, TrackEdge> c1 = graph.getConnectionsFrom(edge.node1);
+        Map<TrackNode, TrackEdge> c2 = graph.getConnectionsFrom(edge.node2);
+        return c1 != null && c1.size() == 2 && c2 != null && c2.size() == 2;
+    }
+
+    /**
+     * Computes constant cant angle across a 1-block junction bridge {@code canonEdge (A -> B)} linking two
+     * same-direction canted curves entering {@code A} and leaving {@code B}.
+     */
+    private double computeJunctionBridgeCant(TrackGraph graph, TrackEdge bridgeCanon) {
+        TrackEdge enteringA = findIncomingUniqueDegree2(graph, bridgeCanon);
+        TrackEdge leavingB = findUniqueDegree2Continuation(graph, bridgeCanon);
+        if (enteringA == null || leavingB == null || !enteringA.isTurn() || !leavingB.isTurn()) {
             return 0.0;
         }
-        Vec3 departDir = canonEdge.getDirection(true);
+        if ((enteringA.getEdgeData() != null && enteringA.getEdgeData().hasIntersections())
+                || (leavingB.getEdgeData() != null && leavingB.getEdgeData().hasIntersections())) {
+            return 0.0;
+        }
+        CantEdgeConfig cfgIn = entries.get(TrackEdgeKey.of(enteringA));
+        CantEdgeConfig cfgOut = entries.get(TrackEdgeKey.of(leavingB));
+        if (cfgIn == null || cfgOut == null
+                || cfgIn.boundaryMode() == CantEdgeConfig.BoundaryMode.ZERO
+                || cfgOut.boundaryMode() == CantEdgeConfig.BoundaryMode.ZERO) {
+            return 0.0;
+        }
+        double thetaIn = TrackEdgeKey.isCanonicalDirection(enteringA) ? cfgIn.midCantRad() : -cfgIn.midCantRad();
+        double thetaOut = TrackEdgeKey.isCanonicalDirection(leavingB) ? cfgOut.midCantRad() : -cfgOut.midCantRad();
+        if (thetaIn * thetaOut > 0.0) {
+            return 0.5 * (thetaIn + thetaOut);
+        }
+        return 0.0;
+    }
+
+    @Nullable
+    private static TrackEdge findIncomingUniqueDegree2(TrackGraph graph, TrackEdge leavingEdge) {
+        Map<TrackNode, TrackEdge> fromA = graph.getConnectionsFrom(leavingEdge.node1);
+        if (fromA == null || fromA.size() != 2) {
+            return null;
+        }
+        Vec3 departDir = leavingEdge.getDirection(true);
         for (TrackEdge outFromA : fromA.values()) {
-            if (outFromA == null || outFromA.isInterDimensional()) {
+            if (outFromA == null || outFromA.isInterDimensional() || outFromA.node2.equals(leavingEdge.node2)) {
                 continue;
             }
-            if (outFromA.node2.equals(canonEdge.node2)) {
-                continue;
-            }
-            // outFromA leaves nodeA in the OPPOSITE direction of canonEdge; reverse it so it ENTERS nodeA
             TrackEdge incoming = findReverse(graph, outFromA);
-            if (incoming == null || !incoming.canTravelTo(canonEdge)) {
+            if (incoming == null || !incoming.canTravelTo(leavingEdge)) {
                 continue;
             }
             Vec3 incomingEndDir = incoming.getDirection(false).scale(-1.0);
-            if (incomingEndDir.dot(departDir) < ALIGN_DOT_THRESHOLD) {
-                continue;
+            if (incomingEndDir.dot(departDir) >= ALIGN_DOT_THRESHOLD) {
+                return incoming;
             }
-            if (incoming.getEdgeData() != null && incoming.getEdgeData().hasIntersections()) {
-                return 0.0;
-            }
-            CantEdgeConfig adjCfg = entries.get(TrackEdgeKey.of(incoming));
-            if (adjCfg == null || adjCfg.boundaryMode() == CantEdgeConfig.BoundaryMode.ZERO) {
-                return 0.0;
-            }
-            double adjMidDirectedIntoA = TrackEdgeKey.isCanonicalDirection(incoming)
-                    ? adjCfg.midCantRad()
-                    : -adjCfg.midCantRad();
-            // Same-direction curve check: strictly same sign
-            if (adjMidDirectedIntoA * canonMidCant > 0.0) {
-                return 0.5 * (adjMidDirectedIntoA + canonMidCant);
-            }
+        }
+        return null;
+    }
+
+    /**
+     * Boundary at {@code canonEdge.node1}: finds the unique continuation edge entering {@code node1}
+     * (transparently stepping across a 1-block Create junction bridge if present).
+     */
+    private double computeBoundaryAtNodeA(TrackGraph graph, TrackEdge canonEdge, double canonMidCant) {
+        TrackEdge incoming = findIncomingUniqueDegree2(graph, canonEdge);
+        if (incoming == null) {
             return 0.0;
+        }
+        if (isJunctionBridgeEdge(graph, incoming)) {
+            incoming = findIncomingUniqueDegree2(graph, incoming);
+            if (incoming == null) {
+                return 0.0;
+            }
+        }
+        if (incoming.getEdgeData() != null && incoming.getEdgeData().hasIntersections()) {
+            return 0.0;
+        }
+        CantEdgeConfig adjCfg = entries.get(TrackEdgeKey.of(incoming));
+        if (adjCfg == null || adjCfg.boundaryMode() == CantEdgeConfig.BoundaryMode.ZERO) {
+            return 0.0;
+        }
+        double adjMidDirectedIntoA = TrackEdgeKey.isCanonicalDirection(incoming)
+                ? adjCfg.midCantRad()
+                : -adjCfg.midCantRad();
+        if (adjMidDirectedIntoA * canonMidCant > 0.0) {
+            return 0.5 * (adjMidDirectedIntoA + canonMidCant);
         }
         return 0.0;
     }
 
     /**
      * Boundary at {@code canonEdge.node2}: finds the unique continuation edge leaving {@code node2}
-     * aligned with {@code canonEdge}'s arrival tangent at {@code node2}.
+     * (transparently stepping across a 1-block Create junction bridge if present).
      */
     private double computeBoundaryAtNodeB(TrackGraph graph, TrackEdge canonEdge, double canonMidCant) {
-        TrackNode nodeB = canonEdge.node2;
-        Map<TrackNode, TrackEdge> fromB = graph.getConnectionsFrom(nodeB);
-        if (fromB == null || fromB.size() != 2) {
+        TrackEdge outgoing = findUniqueDegree2Continuation(graph, canonEdge);
+        if (outgoing == null) {
             return 0.0;
         }
-        Vec3 arriveDir = canonEdge.getDirection(false).scale(-1.0);
-        for (TrackEdge outgoing : fromB.values()) {
-            if (outgoing == null || outgoing.isInterDimensional()) {
-                continue;
-            }
-            if (outgoing.node2.equals(canonEdge.node1)) {
-                continue;
-            }
-            if (!canonEdge.canTravelTo(outgoing)) {
-                continue;
-            }
-            if (arriveDir.dot(outgoing.getDirection(true)) < ALIGN_DOT_THRESHOLD) {
-                continue;
-            }
-            if (outgoing.getEdgeData() != null && outgoing.getEdgeData().hasIntersections()) {
+        if (isJunctionBridgeEdge(graph, outgoing)) {
+            outgoing = findUniqueDegree2Continuation(graph, outgoing);
+            if (outgoing == null) {
                 return 0.0;
             }
-            CantEdgeConfig adjCfg = entries.get(TrackEdgeKey.of(outgoing));
-            if (adjCfg == null || adjCfg.boundaryMode() == CantEdgeConfig.BoundaryMode.ZERO) {
-                return 0.0;
-            }
-            double adjMidDirectedOutOfB = TrackEdgeKey.isCanonicalDirection(outgoing)
-                    ? adjCfg.midCantRad()
-                    : -adjCfg.midCantRad();
-            // Same-direction curve check: strictly same sign
-            if (canonMidCant * adjMidDirectedOutOfB > 0.0) {
-                return 0.5 * (canonMidCant + adjMidDirectedOutOfB);
-            }
+        }
+        if (outgoing.getEdgeData() != null && outgoing.getEdgeData().hasIntersections()) {
             return 0.0;
+        }
+        CantEdgeConfig adjCfg = entries.get(TrackEdgeKey.of(outgoing));
+        if (adjCfg == null || adjCfg.boundaryMode() == CantEdgeConfig.BoundaryMode.ZERO) {
+            return 0.0;
+        }
+        double adjMidDirectedOutOfB = TrackEdgeKey.isCanonicalDirection(outgoing)
+                ? adjCfg.midCantRad()
+                : -adjCfg.midCantRad();
+        if (canonMidCant * adjMidDirectedOutOfB > 0.0) {
+            return 0.5 * (canonMidCant + adjMidDirectedOutOfB);
         }
         return 0.0;
     }
@@ -476,8 +559,11 @@ public final class HighSpeedTrackSavedData extends SavedData {
             TrackEdge cur = queue.poll();
             double curSign = Math.signum(CantMath.analyzeEdgeCurvature(cur).meanSignedCurvature());
 
-            // Walk forward out of cur.node2
+            // Walk forward out of cur.node2 (transparently stepping across 1-block Create junction bridges)
             TrackEdge nextFwd = findUniqueDegree2Continuation(graph, cur);
+            if (isJunctionBridgeEdge(graph, nextFwd)) {
+                nextFwd = findUniqueDegree2Continuation(graph, nextFwd);
+            }
             if (nextFwd != null && nextFwd.isTurn() && (nextFwd.getEdgeData() == null || !nextFwd.getEdgeData().hasIntersections())) {
                 double nextSign = Math.signum(CantMath.analyzeEdgeCurvature(nextFwd).meanSignedCurvature());
                 if (nextSign * curSign > 0.0) {
@@ -489,11 +575,14 @@ public final class HighSpeedTrackSavedData extends SavedData {
                 }
             }
 
-            // Walk backward out of cur.node1 (by reversing cur)
+            // Walk backward out of cur.node1 (transparently stepping across 1-block Create junction bridges)
             TrackEdge curRev = findReverse(graph, cur);
             if (curRev != null) {
                 double curRevSign = Math.signum(CantMath.analyzeEdgeCurvature(curRev).meanSignedCurvature());
                 TrackEdge nextBack = findUniqueDegree2Continuation(graph, curRev);
+                if (isJunctionBridgeEdge(graph, nextBack)) {
+                    nextBack = findUniqueDegree2Continuation(graph, nextBack);
+                }
                 if (nextBack != null && nextBack.isTurn() && (nextBack.getEdgeData() == null || !nextBack.getEdgeData().hasIntersections())) {
                     double backSign = Math.signum(CantMath.analyzeEdgeCurvature(nextBack).meanSignedCurvature());
                     if (backSign * curRevSign > 0.0) {

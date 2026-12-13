@@ -191,12 +191,18 @@ public final class CantTrackGeometry {
 
     /**
      * Resolves the boundary cant angle (rad) at a junction {@link TrackBlockEntity} from its connected curves
-     * in {@link ClientTrackCantCache}, oriented along the block's primary track axis.
+     * in {@link ClientTrackCantCache}, oriented deterministically along the block's primary track axis
+     * matching {@link #junctionAxisYawRad(BlockState)}.
      */
     public static double resolveJunctionBoundaryCantRad(Level level, TrackBlockEntity be) {
         if (level == null || be == null) {
             return 0.0;
         }
+        float axisYaw = junctionAxisYawRad(be.getBlockState());
+        // Primary forward vector (+Z rotated by axisYaw around +Y)
+        double pax = Math.sin(axisYaw);
+        double paz = Math.cos(axisYaw);
+
         double bestMag = 0.0;
         double bestSigned = 0.0;
         for (BezierConnection bc : be.getConnections().values()) {
@@ -211,6 +217,10 @@ public final class CantTrackGeometry {
             boolean isCanon = TrackEdgeKey.isBezierCanonicalDirection(level.dimension(), bc);
             // bc.bePositions.getFirst() is always this block entity's own position -> s = 0 along bc
             double boundaryTheta = cfg.evaluateDirectedCantRad(isCanon, 0.0);
+            Vec3 departAxis = bc.axes.getFirst();
+            if (departAxis != null && (departAxis.x * pax + departAxis.z * paz) < 0.0) {
+                boundaryTheta = -boundaryTheta;
+            }
             if (Math.abs(boundaryTheta) > bestMag) {
                 bestMag = Math.abs(boundaryTheta);
                 bestSigned = boundaryTheta;
