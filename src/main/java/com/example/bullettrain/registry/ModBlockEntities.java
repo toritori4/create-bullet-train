@@ -3,7 +3,10 @@ package com.example.bullettrain.registry;
 import com.example.bullettrain.CreateBulletTrain;
 import com.example.bullettrain.rollingstock.BogeyPantographBlockEntity;
 import com.example.bullettrain.rollingstock.BulletTrainBogeyBlockEntity;
+import com.example.bullettrain.rollingstock.CompactUpsBlockEntity;
+import com.example.bullettrain.rollingstock.TrainComputerBlockEntity;
 import com.example.bullettrain.track.HighSpeedTrackBlockEntity;
+import com.example.bullettrain.track.TransponderBlockEntity;
 import java.util.function.Supplier;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.world.level.block.entity.BlockEntityType;
@@ -46,6 +49,36 @@ public final class ModBlockEntities {
                     () -> BlockEntityType.Builder.of(
                             BogeyPantographBlockEntity::new,
                             ModBlocks.BOGEY_PANTOGRAPH.get()
+                    ).build(null)
+            );
+
+    @SuppressWarnings("DataFlowIssue")
+    public static final Supplier<BlockEntityType<TrainComputerBlockEntity>> TRAIN_COMPUTER =
+            BLOCK_ENTITIES.register(
+                    "train_computer",
+                    () -> BlockEntityType.Builder.of(
+                            (pos, state) -> new TrainComputerBlockEntity(ModBlockEntities.TRAIN_COMPUTER.get(), pos, state),
+                            ModBlocks.TRAIN_COMPUTER.get()
+                    ).build(null)
+            );
+
+    @SuppressWarnings("DataFlowIssue")
+    public static final Supplier<BlockEntityType<CompactUpsBlockEntity>> COMPACT_UPS =
+            BLOCK_ENTITIES.register(
+                    "compact_ups",
+                    () -> BlockEntityType.Builder.of(
+                            CompactUpsBlockEntity::new,
+                            ModBlocks.COMPACT_UPS.get()
+                    ).build(null)
+            );
+
+    @SuppressWarnings("DataFlowIssue")
+    public static final Supplier<BlockEntityType<TransponderBlockEntity>> TRANSPONDER =
+            BLOCK_ENTITIES.register(
+                    "transponder",
+                    () -> BlockEntityType.Builder.of(
+                            (pos, state) -> new TransponderBlockEntity(ModBlockEntities.TRANSPONDER.get(), pos, state),
+                            ModBlocks.TRANSPONDER.get()
                     ).build(null)
             );
 

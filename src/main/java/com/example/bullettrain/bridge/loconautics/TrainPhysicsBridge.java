@@ -4,12 +4,14 @@ import com.example.bullettrain.CreateBulletTrain;
 import com.example.bullettrain.bridge.cee.CeeCircuitBridge;
 import com.example.bullettrain.config.Phase0aConfig;
 import com.example.bullettrain.config.Phase0bConfig;
+import com.example.bullettrain.config.Phase2Config;
 import com.example.bullettrain.control.ProtectionEnvelopeController;
 import com.example.bullettrain.control.TrainConsistSnapshot;
 import com.example.bullettrain.debug.Phase0aTelemetryLogger;
 import com.example.bullettrain.debug.Phase0bTelemetryLogger;
 import com.example.bullettrain.debug.Phase1aTelemetryLogger;
 import com.example.bullettrain.debug.Phase1bTelemetryLogger;
+import com.example.bullettrain.debug.Phase2aTelemetryLogger;
 import com.example.bullettrain.rollingstock.BogeyTier;
 import com.example.bullettrain.rollingstock.HvBusCoupler;
 import com.lycoris.loconautics.trainphysics.SableTrain;
@@ -85,7 +87,8 @@ public final class TrainPhysicsBridge implements CartStateStore {
             double allowedTraction,
             double brakeAccel,
             boolean ceePropulsionActive,
-            double ceeTractionAccelBps2
+            double ceeTractionAccelBps2,
+            boolean atoFinalApproachActive
     ) {
         public PhysicsCommand(
                 long cmdId,
@@ -94,7 +97,19 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 double allowedTraction,
                 double brakeAccel
         ) {
-            this(cmdId, targetTick, carriageGeneration, allowedTraction, brakeAccel, false, 0.0);
+            this(cmdId, targetTick, carriageGeneration, allowedTraction, brakeAccel, false, 0.0, false);
+        }
+
+        public PhysicsCommand(
+                long cmdId,
+                long targetTick,
+                long carriageGeneration,
+                double allowedTraction,
+                double brakeAccel,
+                boolean ceePropulsionActive,
+                double ceeTractionAccelBps2
+        ) {
+            this(cmdId, targetTick, carriageGeneration, allowedTraction, brakeAccel, ceePropulsionActive, ceeTractionAccelBps2, false);
         }
     }
 
@@ -233,6 +248,50 @@ public final class TrainPhysicsBridge implements CartStateStore {
     ) {
     }
 
+    public record Phase2aTickContext(
+            int consistCars,
+            int playersOnline,
+            boolean unmannedRun,
+            double consistLengthBlocks,
+            boolean allCarsTier1Covered,
+            int stickyPermitRevoked,
+            String activeControlLayer,
+            double engineLimitBps,
+            double atcLimitBps,
+            double atoTargetBps,
+            double effectiveLimitBps,
+            boolean hasComputer,
+            double computerRpm,
+            boolean computerSuOk,
+            String backupSource,
+            double backupRemainingS,
+            boolean suLost,
+            boolean commLost,
+            boolean ebLatched,
+            String ebLatchReason,
+            int ebStableRecoveryTicks,
+            int ebResetCount,
+            boolean atcOperational,
+            boolean atoOperational,
+            boolean atoEnabled,
+            String atoPhase,
+            double stationTargetS,
+            double stationDistanceB,
+            double stationStopErrorB,
+            boolean atoStoppedAtTarget,
+            double leadTrainDistB,
+            double activeTsrBps,
+            boolean deadSectionNotice,
+            boolean atoPassMode,
+            double gradeWarningPct,
+            long transponderPassCount,
+            String lastTransponderMode,
+            int lastTransponderRedstone,
+            double tickMs,
+            String benchTag
+    ) {
+    }
+
     /**
      * Snapshot of main-thread observation accompanying a submitted {@link PhysicsCommand} for telemetry alignment.
      */
@@ -248,7 +307,8 @@ public final class TrainPhysicsBridge implements CartStateStore {
             int travelSign,
             @Nullable Phase0bTickContext phase0b,
             @Nullable Phase1aTickContext phase1a,
-            @Nullable Phase1bTickContext phase1b
+            @Nullable Phase1bTickContext phase1b,
+            @Nullable Phase2aTickContext phase2a
     ) {
         public ObservationContext(
                 long obsTick,
@@ -261,7 +321,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 boolean hasObsBodyPos,
                 int travelSign
         ) {
-            this(obsTick, obsTipS, permitEndS, envV, effectiveLoadedChunks, obsBodyPos, travelDir, hasObsBodyPos, travelSign, null, null, null);
+            this(obsTick, obsTipS, permitEndS, envV, effectiveLoadedChunks, obsBodyPos, travelDir, hasObsBodyPos, travelSign, null, null, null, null);
         }
 
         public ObservationContext(
@@ -276,7 +336,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 int travelSign,
                 @Nullable Phase0bTickContext phase0b
         ) {
-            this(obsTick, obsTipS, permitEndS, envV, effectiveLoadedChunks, obsBodyPos, travelDir, hasObsBodyPos, travelSign, phase0b, null, null);
+            this(obsTick, obsTipS, permitEndS, envV, effectiveLoadedChunks, obsBodyPos, travelDir, hasObsBodyPos, travelSign, phase0b, null, null, null);
         }
 
         public ObservationContext(
@@ -292,7 +352,24 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 @Nullable Phase0bTickContext phase0b,
                 @Nullable Phase1aTickContext phase1a
         ) {
-            this(obsTick, obsTipS, permitEndS, envV, effectiveLoadedChunks, obsBodyPos, travelDir, hasObsBodyPos, travelSign, phase0b, phase1a, null);
+            this(obsTick, obsTipS, permitEndS, envV, effectiveLoadedChunks, obsBodyPos, travelDir, hasObsBodyPos, travelSign, phase0b, phase1a, null, null);
+        }
+
+        public ObservationContext(
+                long obsTick,
+                double obsTipS,
+                double permitEndS,
+                double envV,
+                int effectiveLoadedChunks,
+                Vector3d obsBodyPos,
+                Vector3d travelDir,
+                boolean hasObsBodyPos,
+                int travelSign,
+                @Nullable Phase0bTickContext phase0b,
+                @Nullable Phase1aTickContext phase1a,
+                @Nullable Phase1bTickContext phase1b
+        ) {
+            this(obsTick, obsTipS, permitEndS, envV, effectiveLoadedChunks, obsBodyPos, travelDir, hasObsBodyPos, travelSign, phase0b, phase1a, phase1b, null);
         }
     }
 
@@ -349,6 +426,9 @@ public final class TrainPhysicsBridge implements CartStateStore {
 
         long lastAppliedTick = Long.MIN_VALUE;
         int lastAppliedSubstepIdx = -1;
+        long substepCounterTick = Long.MIN_VALUE;
+        int substepsAppliedThisTick;
+        int duplicateSubstepsThisTick;
         CommandStatus lastStatus = CommandStatus.MISS;
         double lastMeasuredSpeedBps;
         double lastTickEndSpeedBps;
@@ -369,6 +449,8 @@ public final class TrainPhysicsBridge implements CartStateStore {
     private final Phase1aTelemetryLogger phase1aTelemetryLogger;
     @Nullable
     private final Phase1bTelemetryLogger phase1bTelemetryLogger;
+    @Nullable
+    private final Phase2aTelemetryLogger phase2aTelemetryLogger;
     private final Map<UUID, TrainSlot> slots = new ConcurrentHashMap<>();
     private final Map<UUID, UUID> trainToConsist = new ConcurrentHashMap<>();
     private final Map<UUID, List<UUID>> consistMembers = new ConcurrentHashMap<>();
@@ -410,11 +492,23 @@ public final class TrainPhysicsBridge implements CartStateStore {
             @Nullable Phase1aTelemetryLogger phase1aTelemetryLogger,
             @Nullable Phase1bTelemetryLogger phase1bTelemetryLogger
     ) {
+        this(envelopeController, telemetryLogger, phase0bTelemetryLogger, phase1aTelemetryLogger, phase1bTelemetryLogger, null);
+    }
+
+    public TrainPhysicsBridge(
+            ProtectionEnvelopeController envelopeController,
+            Phase0aTelemetryLogger telemetryLogger,
+            @Nullable Phase0bTelemetryLogger phase0bTelemetryLogger,
+            @Nullable Phase1aTelemetryLogger phase1aTelemetryLogger,
+            @Nullable Phase1bTelemetryLogger phase1bTelemetryLogger,
+            @Nullable Phase2aTelemetryLogger phase2aTelemetryLogger
+    ) {
         this.envelopeController = Objects.requireNonNull(envelopeController, "envelopeController");
         this.telemetryLogger = Objects.requireNonNull(telemetryLogger, "telemetryLogger");
         this.phase0bTelemetryLogger = phase0bTelemetryLogger;
         this.phase1aTelemetryLogger = phase1aTelemetryLogger;
         this.phase1bTelemetryLogger = phase1bTelemetryLogger;
+        this.phase2aTelemetryLogger = phase2aTelemetryLogger;
     }
 
     /**
@@ -739,7 +833,9 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 prev.hasObsBodyPos(),
                 prev.travelSign(),
                 prev.phase0b(),
-                prev.phase1a()
+                prev.phase1a(),
+                prev.phase1b(),
+                prev.phase2a()
         );
     }
 
@@ -1115,11 +1211,18 @@ public final class TrainPhysicsBridge implements CartStateStore {
             }
 
             // Duplicate-application guard: never apply impulse more than once per (consist, applyTick, substepIdx)
+            if (slot.substepCounterTick != applyTick) {
+                slot.substepCounterTick = applyTick;
+                slot.substepsAppliedThisTick = 0;
+                slot.duplicateSubstepsThisTick = 0;
+            }
             if (slot.lastAppliedTick == applyTick && slot.lastAppliedSubstepIdx == substepIdx) {
+                slot.duplicateSubstepsThisTick++;
                 continue;
             }
             slot.lastAppliedTick = applyTick;
             slot.lastAppliedSubstepIdx = substepIdx;
+            slot.substepsAppliedThisTick++;
 
             CarPhysicsEntry lead = selectLeadCar(members, plan.leadTrainId());
             if (lead.handle() == null) {
@@ -1184,8 +1287,14 @@ public final class TrainPhysicsBridge implements CartStateStore {
                     double targetBrake = plan.effectiveBrakeAccel();
                     if (targetBrake > 0.0) {
                         appliedBrake = targetBrake;
+                        // Relaxed < 0.15 b/s low-speed clamp is strictly confined to ATO final-20m positioning
+                        // when NOT in fail-safe; protective/EB/lockout braking keeps strict Phase 1A clamp.
+                        boolean relaxAtoClamp = !plan.failSafe()
+                                && plan.command() != null
+                                && plan.command().atoFinalApproachActive();
                         applyConsistBrakingOrHoldingImpulse(
-                                container, members, carRelVels, carAxes, vConsistAlongDir, speedBps, targetBrake, dt, isStopped
+                                container, members, carRelVels, carAxes, vConsistAlongDir, speedBps,
+                                targetBrake, dt, isStopped, relaxAtoClamp
                         );
                     }
                 } else if (plan.command() != null && plan.command().ceePropulsionActive()) {
@@ -1228,6 +1337,12 @@ public final class TrainPhysicsBridge implements CartStateStore {
             }
             if (matchesTarget && isFinalSubstep && phase1bTelemetryLogger != null && phase1bTelemetryLogger.isRecording()) {
                 recordPhase1bTelemetryRow(lead.subLevel(), plan, speedBps, appliedTraction, appliedBrake, effectiveDecelBps2);
+            }
+            if (matchesTarget && isFinalSubstep && phase2aTelemetryLogger != null && phase2aTelemetryLogger.isRecording()) {
+                recordPhase2aTelemetryRow(
+                        lead.subLevel(), plan, slot.substepsAppliedThisTick, slot.duplicateSubstepsThisTick,
+                        speedBps, appliedTraction, appliedBrake, effectiveDecelBps2
+                );
             }
         }
     }
@@ -1290,14 +1405,19 @@ public final class TrainPhysicsBridge implements CartStateStore {
             double speedBps,
             double brakeAccel,
             double dt,
-            boolean isStopped
+            boolean isStopped,
+            boolean relaxAtoFinalClamp
     ) {
         // Uniform scalar velocity change along each car's aligned rail tangent during moving deceleration
-        // (-> zero inter-car coupler shear). Once within near-standstill clamp range (<= max(0.25, brakeAccel * dt)),
-        // damp each carriage AND each GhostWheelBody's individual residual velocity (bounded by brakeAccel * dt)
-        // so 6-car knuckle-coupler elastic accordion bounce settles dead still to 0.000 b/s immediately.
+        // (-> zero inter-car coupler shear). Once within near-standstill clamp range, damp each carriage AND
+        // each GhostWheelBody's individual residual velocity so 6-car knuckle-coupler elastic accordion bounce
+        // settles dead still to 0.000 b/s immediately.
+        // Stage 2A rule: relaxed clamp (< 0.15 b/s) is strictly limited to ATO final-20m positioning;
+        // protective/EB/lockout braking always retains the exact strict Phase 1A clamp Math.max(0.25, maxDv).
         double maxDv = brakeAccel * dt;
-        boolean nearStandstillClamp = isStopped || speedBps <= Math.max(0.25, maxDv);
+        boolean nearStandstillClamp = relaxAtoFinalClamp
+                ? (speedBps <= Math.min(Phase2Config.atoFinalClampSpeedBps(), maxDv))
+                : (isStopped || speedBps <= Math.max(0.25, maxDv));
         double uniformDvScalar = 0.0;
         if (!nearStandstillClamp) {
             double actualDecel = Math.min(brakeAccel, speedBps / dt);
@@ -1790,6 +1910,111 @@ public final class TrainPhysicsBridge implements CartStateStore {
                     effectiveLoadedChunks,
                     0.0,
                     "none"
+            );
+        }
+    }
+
+    private void recordPhase2aTelemetryRow(
+            ServerSubLevel subLevel,
+            SubstepPlan plan,
+            int substepsApplied,
+            int duplicateSubsteps,
+            double speedBps,
+            double appliedTraction,
+            double appliedBrake,
+            double effectiveDecelBps2
+    ) {
+        if (phase2aTelemetryLogger == null) {
+            return;
+        }
+        ObservationContext obs = plan.obs();
+        long obsTick = obs != null ? obs.obsTick() : -1L;
+        long cmdId = plan.command() != null ? plan.command().cmdId() : -1L;
+        long cmdGen = plan.command() != null ? plan.command().carriageGeneration() : -1L;
+
+        double tipS = obs != null ? obs.obsTipS() : 0.0;
+        double permitEndS = obs != null ? obs.permitEndS() : 0.0;
+        double envV = obs != null ? obs.envV() : 0.0;
+        int effectiveLoadedChunks = obs != null ? obs.effectiveLoadedChunks() : 0;
+
+        if (obs != null && obs.hasObsBodyPos()) {
+            Vector3d nowPos = subLevel.logicalPose().position();
+            double deltaAlong = (nowPos.x - obs.obsBodyPos().x) * obs.travelDir().x
+                    + (nowPos.y - obs.obsBodyPos().y) * obs.travelDir().y
+                    + (nowPos.z - obs.obsBodyPos().z) * obs.travelDir().z;
+            if (Double.isFinite(deltaAlong)) {
+                tipS = obs.obsTipS() + deltaAlong;
+            }
+        }
+        double dReady = Math.max(0.0, permitEndS - tipS);
+
+        Phase2aTickContext p2a = obs != null ? obs.phase2a() : null;
+        if (p2a != null) {
+            double tailS = tipS - p2a.consistLengthBlocks();
+            double liveStationDist = Double.isFinite(p2a.stationTargetS())
+                    ? (p2a.stationTargetS() - tipS)
+                    : p2a.stationDistanceB();
+            double liveStopErr = Double.isFinite(p2a.stationTargetS())
+                    ? (tipS - p2a.stationTargetS())
+                    : p2a.stationStopErrorB();
+            phase2aTelemetryLogger.recordTick(
+                    obsTick,
+                    plan.applyTick(),
+                    cmdId,
+                    cmdGen,
+                    plan.status(),
+                    plan.substepCount(),
+                    substepsApplied,
+                    duplicateSubsteps,
+                    p2a.consistCars(),
+                    p2a.playersOnline(),
+                    p2a.unmannedRun(),
+                    speedBps,
+                    tipS,
+                    tailS,
+                    permitEndS,
+                    dReady,
+                    envV,
+                    p2a.allCarsTier1Covered(),
+                    p2a.stickyPermitRevoked(),
+                    p2a.activeControlLayer(),
+                    p2a.engineLimitBps(),
+                    p2a.atcLimitBps(),
+                    p2a.atoTargetBps(),
+                    p2a.effectiveLimitBps(),
+                    appliedTraction,
+                    appliedBrake,
+                    effectiveDecelBps2,
+                    p2a.hasComputer(),
+                    p2a.computerRpm(),
+                    p2a.computerSuOk(),
+                    p2a.backupSource(),
+                    p2a.backupRemainingS(),
+                    p2a.suLost(),
+                    p2a.commLost(),
+                    p2a.ebLatched(),
+                    p2a.ebLatchReason(),
+                    p2a.ebStableRecoveryTicks(),
+                    p2a.ebResetCount(),
+                    p2a.atcOperational(),
+                    p2a.atoOperational(),
+                    p2a.atoEnabled(),
+                    p2a.atoPhase(),
+                    p2a.stationTargetS(),
+                    liveStationDist,
+                    liveStopErr,
+                    p2a.atoStoppedAtTarget(),
+                    p2a.leadTrainDistB(),
+                    p2a.activeTsrBps(),
+                    p2a.deadSectionNotice(),
+                    p2a.atoPassMode(),
+                    p2a.gradeWarningPct(),
+                    p2a.transponderPassCount(),
+                    p2a.lastTransponderMode(),
+                    p2a.lastTransponderRedstone(),
+                    effectiveLoadedChunks,
+                    p2a.tickMs(),
+                    p2a.benchTag()
             );
         }
     }

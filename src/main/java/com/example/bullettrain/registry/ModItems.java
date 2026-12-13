@@ -1,7 +1,9 @@
 package com.example.bullettrain.registry;
 
 import com.example.bullettrain.CreateBulletTrain;
+import com.example.bullettrain.track.TransponderEdgePoint;
 import com.simibubi.create.content.trains.track.TrackBlockItem;
+import com.simibubi.create.content.trains.track.TrackTargetingBlockItem;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.neoforged.bus.api.IEventBus;
@@ -38,6 +40,21 @@ public final class ModItems {
     public static final DeferredItem<BlockItem> BOGEY_PANTOGRAPH = ITEMS.registerSimpleBlockItem(
             "bogey_pantograph",
             ModBlocks.BOGEY_PANTOGRAPH
+    );
+
+    public static final DeferredItem<BlockItem> TRAIN_COMPUTER = ITEMS.registerSimpleBlockItem(
+            "train_computer",
+            ModBlocks.TRAIN_COMPUTER
+    );
+
+    public static final DeferredItem<BlockItem> COMPACT_UPS = ITEMS.registerSimpleBlockItem(
+            "compact_ups",
+            ModBlocks.COMPACT_UPS
+    );
+
+    public static final DeferredItem<TrackTargetingBlockItem> TRANSPONDER = ITEMS.register(
+            "transponder",
+            () -> new TrackTargetingBlockItem(ModBlocks.TRANSPONDER.get(), new Item.Properties(), TransponderEdgePoint.TYPE)
     );
 
     private ModItems() {

@@ -97,8 +97,8 @@ public final class Phase0bConfig {
             .defineInRange("universal_drag_coeff", 0.09, 0.0, 1.0);
 
     public static final ModConfigSpec.DoubleValue MAX_SPEED_CAP_BPS = BUILDER
-            .comment("Hard safety speed cap (blocks/s) for Phase 0B electric propulsion (matches Phase 0A 80.0 b/s envelope ceiling).")
-            .defineInRange("max_speed_cap_bps", 80.0, 10.0, 200.0);
+            .comment("Hard safety speed cap (blocks/s) for electric propulsion (raised to 90.0 b/s in Phase 2 while ATC/protection enforces 80.0 b/s operational ceiling).")
+            .defineInRange("max_speed_cap_bps", 90.0, 10.0, 200.0);
 
     public static final ModConfigSpec.DoubleValue REGEN_SOURCE_RESISTANCE_OHM = BUILDER
             .comment("Internal Norton shunt resistance (Ohms) for the Phase 0B test reverse-feed source (/btdebug phase0b regen_inject).")

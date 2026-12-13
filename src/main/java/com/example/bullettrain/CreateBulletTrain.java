@@ -3,11 +3,13 @@ package com.example.bullettrain;
 import com.example.bullettrain.config.Phase0aConfig;
 import com.example.bullettrain.config.Phase0bConfig;
 import com.example.bullettrain.config.Phase1Config;
+import com.example.bullettrain.config.Phase2Config;
 import com.example.bullettrain.control.Phase0aOrchestrator;
 import com.example.bullettrain.debug.Phase0aCommands;
 import com.example.bullettrain.debug.Phase0bCommands;
 import com.example.bullettrain.debug.Phase1aCommands;
 import com.example.bullettrain.debug.Phase1bCommands;
+import com.example.bullettrain.debug.Phase2aCommands;
 import com.example.bullettrain.network.ModNetworking;
 import com.example.bullettrain.registry.ModBlockEntities;
 import com.example.bullettrain.registry.ModBlocks;
@@ -41,11 +43,13 @@ public class CreateBulletTrain {
     private final Phase0bCommands phase0bCommands;
     private final Phase1aCommands phase1aCommands;
     private final Phase1bCommands phase1bCommands;
+    private final Phase2aCommands phase2aCommands;
 
     public CreateBulletTrain(IEventBus modEventBus, ModContainer modContainer) {
         modContainer.registerConfig(ModConfig.Type.COMMON, Phase0aConfig.SPEC, "bullet_train-phase0a.toml");
         modContainer.registerConfig(ModConfig.Type.COMMON, Phase0bConfig.SPEC, "bullet_train-phase0b.toml");
         modContainer.registerConfig(ModConfig.Type.COMMON, Phase1Config.SPEC, "bullet_train-phase1.toml");
+        modContainer.registerConfig(ModConfig.Type.COMMON, Phase2Config.SPEC, "bullet_train-phase2.toml");
 
         ModBlocks.register(modEventBus);
         ModBlockEntities.register(modEventBus);
@@ -57,6 +61,7 @@ public class CreateBulletTrain {
         this.phase0bCommands = new Phase0bCommands(this.phase0aOrchestrator);
         this.phase1aCommands = new Phase1aCommands(this.phase0aOrchestrator);
         this.phase1bCommands = new Phase1bCommands(this.phase0aOrchestrator);
+        this.phase2aCommands = new Phase2aCommands(this.phase0aOrchestrator);
 
         modEventBus.addListener(this::onCommonSetup);
         modEventBus.addListener(ModNetworking::onRegisterPayloadHandlers);
@@ -66,8 +71,9 @@ public class CreateBulletTrain {
         NeoForge.EVENT_BUS.addListener(this.phase0bCommands::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(this.phase1aCommands::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(this.phase1bCommands::onRegisterCommands);
+        NeoForge.EVENT_BUS.addListener(this.phase2aCommands::onRegisterCommands);
 
-        LOGGER.info("[Phase1B] Initialized Create : Bullet Train ({})", MODID);
+        LOGGER.info("[Phase2A] Initialized Create : Bullet Train ({})", MODID);
     }
 
     private void onCommonSetup(FMLCommonSetupEvent event) {

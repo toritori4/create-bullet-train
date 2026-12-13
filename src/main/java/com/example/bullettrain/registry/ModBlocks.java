@@ -4,8 +4,12 @@ import com.example.bullettrain.CreateBulletTrain;
 import com.example.bullettrain.rollingstock.BogeyPantographBlock;
 import com.example.bullettrain.rollingstock.BogeyTier;
 import com.example.bullettrain.rollingstock.BulletTrainBogeyBlock;
+import com.example.bullettrain.rollingstock.CompactUpsBlock;
+import com.example.bullettrain.rollingstock.TrainComputerBlock;
 import com.example.bullettrain.track.HighSpeedTrackBlock;
 import com.example.bullettrain.track.ModTrackMaterials;
+import com.example.bullettrain.track.TransponderBlock;
+import com.example.bullettrain.track.TransponderEdgePoint;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.material.MapColor;
@@ -68,11 +72,36 @@ public final class ModBlocks {
                     .noOcclusion())
     );
 
+    public static final DeferredBlock<TrainComputerBlock> TRAIN_COMPUTER = BLOCKS.register(
+            "train_computer",
+            () -> new TrainComputerBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.COLOR_GRAY)
+                    .strength(2.0f, 6.0f)
+                    .sound(SoundType.METAL))
+    );
+
+    public static final DeferredBlock<CompactUpsBlock> COMPACT_UPS = BLOCKS.register(
+            "compact_ups",
+            () -> new CompactUpsBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.COLOR_GREEN)
+                    .strength(1.5f, 5.0f)
+                    .sound(SoundType.METAL))
+    );
+
+    public static final DeferredBlock<TransponderBlock> TRANSPONDER = BLOCKS.register(
+            "transponder",
+            () -> new TransponderBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.COLOR_YELLOW)
+                    .strength(1.5f, 5.0f)
+                    .sound(SoundType.METAL))
+    );
+
     private ModBlocks() {
     }
 
     public static void register(IEventBus modEventBus) {
         ModTrackMaterials.init();
+        TransponderEdgePoint.init();
         BLOCKS.register(modEventBus);
     }
 }
