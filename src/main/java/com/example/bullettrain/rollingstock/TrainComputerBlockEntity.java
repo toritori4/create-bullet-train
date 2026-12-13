@@ -58,6 +58,10 @@ public class TrainComputerBlockEntity extends KineticBlockEntity {
     private int maxBackupTicks;
     private boolean lastPrimarySuOk;
     private boolean lastPrimaryAtoRpmOk;
+    private BackupSource lastSyncedBackupSource = BackupSource.NONE;
+    private int lastSyncedBackupBucket = -1;
+    private boolean lastSyncedPrimarySuOk;
+    private boolean lastSyncedPrimaryAtoOk;
 
     public TrainComputerBlockEntity(BlockEntityType<?> typeIn, BlockPos pos, BlockState state) {
         super(typeIn, pos, state);
@@ -162,6 +166,19 @@ public class TrainComputerBlockEntity extends KineticBlockEntity {
 
         this.lastPrimarySuOk = primaryAtcOk;
         this.lastPrimaryAtoRpmOk = primaryAtoOk;
+
+        // Sync goggle/client BlockEntity state without mutating BlockState (zero setBlock writes)
+        int backupBucket = this.backupRemainingTicks == 0 ? 0 : (this.backupRemainingTicks + 9) / 10;
+        if (this.lastPrimarySuOk != this.lastSyncedPrimarySuOk
+                || this.lastPrimaryAtoRpmOk != this.lastSyncedPrimaryAtoOk
+                || this.detectedBackupSource != this.lastSyncedBackupSource
+                || backupBucket != this.lastSyncedBackupBucket) {
+            this.lastSyncedPrimarySuOk = this.lastPrimarySuOk;
+            this.lastSyncedPrimaryAtoOk = this.lastPrimaryAtoRpmOk;
+            this.lastSyncedBackupSource = this.detectedBackupSource;
+            this.lastSyncedBackupBucket = backupBucket;
+            sendData();
+        }
     }
 
     public double getAbsRpm() {

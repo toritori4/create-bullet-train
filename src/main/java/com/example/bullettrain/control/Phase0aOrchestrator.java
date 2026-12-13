@@ -515,14 +515,18 @@ public final class Phase0aOrchestrator {
 
         // [3] ATO (strictly subordinate to [1] Server Engine Protection and [2] Digital ATC)
         boolean atoDrivingTraction = false;
-        if (ato.atoActive() && finalAllowedTraction > 0.0 && finalBrakeAccel <= 0.0) {
-            activeControlLayer = "ato_" + ato.phase().wireName();
+        if (ato.atoActive() && finalBrakeAccel <= 0.0) {
             if (ato.commandedBrakeAccelBps2() > 0.0) {
+                // ATO braking is always safer than coasting (allowed even during dead-section traction cutout)
                 finalAllowedTraction = 0.0;
                 finalBrakeAccel = ato.commandedBrakeAccelBps2();
                 atoFinalApproachActive = ato.finalApproachClampRelax();
-            } else if (ato.commandedTractionAccelBps2() > 0.0) {
-                atoDrivingTraction = true;
+                activeControlLayer = "ato_" + ato.phase().wireName();
+            } else if (finalAllowedTraction > 0.0) {
+                activeControlLayer = "ato_" + ato.phase().wireName();
+                if (ato.commandedTractionAccelBps2() > 0.0) {
+                    atoDrivingTraction = true;
+                }
             }
         }
 

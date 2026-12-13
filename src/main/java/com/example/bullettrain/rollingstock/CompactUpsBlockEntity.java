@@ -10,14 +10,20 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import org.jetbrains.annotations.Nullable;
 
 /**
  * BlockEntity backing {@link CompactUpsBlock} ({@code 1×1×1} System B backup for {@link TrainComputerBlockEntity}).
  */
 public class CompactUpsBlockEntity extends BlockEntity implements IHaveGoggleInformation {
     private int chargeTicks = -1; // -1 = uninitialized -> starts fully charged on placement
+    private int lastSyncedBucket = -1;
 
     public CompactUpsBlockEntity(BlockPos pos, BlockState state) {
         super(ModBlockEntities.COMPACT_UPS.get(), pos, state);
@@ -54,6 +60,7 @@ public class CompactUpsBlockEntity extends BlockEntity implements IHaveGoggleInf
         if (chargeTicks < max) {
             chargeTicks = Math.min(max, chargeTicks + 4);
             setChanged();
+            syncClientIfNeeded();
         }
     }
 
@@ -62,7 +69,29 @@ public class CompactUpsBlockEntity extends BlockEntity implements IHaveGoggleInf
         if (chargeTicks > 0) {
             chargeTicks--;
             setChanged();
+            syncClientIfNeeded();
         }
+    }
+
+    private void syncClientIfNeeded() {
+        int bucket = chargeTicks == 0 ? 0 : (chargeTicks + 9) / 10;
+        if (bucket != lastSyncedBucket) {
+            lastSyncedBucket = bucket;
+            if (level instanceof ServerLevel sl) {
+                sl.getChunkSource().blockChanged(worldPosition);
+            }
+        }
+    }
+
+    @Override
+    public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
+        return saveWithoutMetadata(registries);
+    }
+
+    @Nullable
+    @Override
+    public Packet<ClientGamePacketListener> getUpdatePacket() {
+        return ClientboundBlockEntityDataPacket.create(this);
     }
 
     @Override

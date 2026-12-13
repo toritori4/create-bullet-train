@@ -218,9 +218,11 @@ public final class AtoController {
         }
 
         // Terminal stop capture: latch holding brake right on target so overrun is impossible
+        double standstillCaptureB = Math.min(0.17, Phase2Config.atoStopToleranceB() * 0.85);
         if (dRem <= -0.01
                 || (dRem <= 0.035 && speedBps <= 0.75)
-                || (Math.abs(dRem) <= 0.06 && speedBps <= 0.40)) {
+                || (Math.abs(dRem) <= 0.06 && speedBps <= 0.40)
+                || (Math.abs(dRem) <= standstillCaptureB && speedBps <= Phase0aConfig.stopSpeedThresholdBps())) {
             st.stoppedAtTarget = true;
             st.recordedStopErrorB = stopError;
             resetPid(st);
@@ -300,8 +302,8 @@ public final class AtoController {
         double aNet = aFf + 3.2 * velErr + 0.65 * st.integralError + 0.12 * derivErr;
         double aAct = aNet + drag;
 
-        // Never accelerate when already within 0.25 b of target; only feather brake down to exact stop
-        if (dRem <= 0.25 && aAct > 0.0) {
+        // Never accelerate when already within 0.15 b of target; only feather brake down to exact stop
+        if (dRem <= 0.15 && aAct > 0.0) {
             aAct = 0.0;
         }
 
