@@ -10,10 +10,10 @@ import dev.engine_room.flywheel.api.visual.EffectVisual;
 import dev.engine_room.flywheel.api.visualization.VisualizationContext;
 import dev.engine_room.flywheel.lib.instance.InstanceTypes;
 import dev.engine_room.flywheel.lib.instance.TransformedInstance;
-import dev.engine_room.flywheel.lib.model.Models;
 import dev.engine_room.flywheel.lib.transform.TransformStack;
 import java.util.ArrayList;
 import java.util.List;
+import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
@@ -89,24 +89,24 @@ public final class CantPreviewEffect implements Effect {
                 var tieInst = ctx.instancerProvider().instancer(InstanceTypes.TRANSFORMED, SpecialModels.flatChunk(holder.tie()));
                 var leftInst = ctx.instancerProvider().instancer(InstanceTypes.TRANSFORMED, SpecialModels.flatChunk(holder.leftSegment()));
                 var rightInst = ctx.instancerProvider().instancer(InstanceTypes.TRANSFORMED, SpecialModels.flatChunk(holder.rightSegment()));
-                var skirtInst = ctx.instancerProvider().instancer(InstanceTypes.TRANSFORMED, Models.block(Blocks.LIGHT_BLUE_STAINED_GLASS.defaultBlockState()));
+                var skirtInst = ctx.instancerProvider().instancer(InstanceTypes.TRANSFORMED, HighSpeedTrackVisual.flatChunkBlock(Blocks.LIGHT_BLUE_STAINED_GLASS.defaultBlockState()));
 
                 for (CantTrackGeometry.SegmentPose seg : segs) {
                     TransformedInstance tie = tieInst.createInstance();
-                    tie.setTransform(baseStack).mul(seg.tiePose()).translate(0.0f, 0.03f, 0.0f).setChanged();
+                    tie.setTransform(baseStack).mul(seg.tiePose()).translate(0.0f, 0.03f, 0.0f).light(LightTexture.FULL_BRIGHT).setChanged();
                     instances.add(tie);
 
                     TransformedInstance left = leftInst.createInstance();
-                    left.setTransform(baseStack).mul(seg.leftRailPose()).translate(0.0f, 0.03f, 0.0f).setChanged();
+                    left.setTransform(baseStack).mul(seg.leftRailPose()).translate(0.0f, 0.03f, 0.0f).light(LightTexture.FULL_BRIGHT).setChanged();
                     instances.add(left);
 
                     TransformedInstance right = rightInst.createInstance();
-                    right.setTransform(baseStack).mul(seg.rightRailPose()).translate(0.0f, 0.03f, 0.0f).setChanged();
+                    right.setTransform(baseStack).mul(seg.rightRailPose()).translate(0.0f, 0.03f, 0.0f).light(LightTexture.FULL_BRIGHT).setChanged();
                     instances.add(right);
 
                     if (seg.skirtPose() != null) {
                         TransformedInstance skirt = skirtInst.createInstance();
-                        skirt.setTransform(baseStack).mul(seg.skirtPose()).setChanged();
+                        skirt.setTransform(baseStack).mul(seg.skirtPose()).light(LightTexture.FULL_BRIGHT).setChanged();
                         instances.add(skirt);
                     }
                 }

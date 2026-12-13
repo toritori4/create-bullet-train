@@ -9,14 +9,22 @@ import com.simibubi.create.content.trains.track.TrackMaterial;
 import net.minecraft.world.level.block.state.BlockState;
 import com.simibubi.create.foundation.render.SpecialModels;
 import dev.engine_room.flywheel.api.instance.Instance;
+import dev.engine_room.flywheel.api.material.CardinalLightingMode;
+import dev.engine_room.flywheel.api.material.Material;
+import dev.engine_room.flywheel.api.model.Model;
 import dev.engine_room.flywheel.api.visual.BlockEntityVisual;
 import dev.engine_room.flywheel.api.visual.SectionTrackedVisual;
 import dev.engine_room.flywheel.api.visual.ShaderLightVisual;
 import dev.engine_room.flywheel.api.visualization.VisualizationContext;
 import dev.engine_room.flywheel.lib.instance.InstanceTypes;
 import dev.engine_room.flywheel.lib.instance.TransformedInstance;
-import dev.engine_room.flywheel.lib.model.Models;
+import dev.engine_room.flywheel.lib.material.LightShaders;
+import dev.engine_room.flywheel.lib.material.SimpleMaterial;
+import dev.engine_room.flywheel.lib.model.ModelUtil;
+import dev.engine_room.flywheel.lib.model.baked.BlockModelBuilder;
+import dev.engine_room.flywheel.lib.model.baked.SinglePosVirtualBlockGetter;
 import dev.engine_room.flywheel.lib.transform.TransformStack;
+import dev.engine_room.flywheel.lib.util.RendererReloadCache;
 import dev.engine_room.flywheel.lib.visual.AbstractVisual;
 import it.unimi.dsi.fastutil.longs.LongArraySet;
 import it.unimi.dsi.fastutil.longs.LongSet;
@@ -24,6 +32,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
+import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.util.Mth;
@@ -40,6 +49,30 @@ import net.minecraft.world.phys.AABB;
  */
 public final class HighSpeedTrackVisual extends AbstractVisual
         implements BlockEntityVisual<HighSpeedTrackBlockEntity>, ShaderLightVisual {
+
+    /**
+     * BlockState model cache using {@link LightShaders#FLAT} + {@link CardinalLightingMode#CHUNK} to match
+     * Create's {@link SpecialModels#flatChunk} exactly under {@link ShaderLightVisual} (prevents pitch-black
+     * {@code SMOOTH_WHEN_EMBEDDED} instances when {@code instance.light} is unset).
+     */
+    private static final RendererReloadCache<BlockState, Model> FLAT_CHUNK_BLOCKS =
+            new RendererReloadCache<>(state -> new BlockModelBuilder(
+                    SinglePosVirtualBlockGetter.createFullDark().blockState(state),
+                    List.of(BlockPos.ZERO)
+            ).materialFunc((renderType, shaded, ambientOcclusion) -> {
+                Material base = ModelUtil.getMaterial(renderType, shaded, ambientOcclusion);
+                if (base == null) {
+                    return null;
+                }
+                return SimpleMaterial.builderOf(base)
+                        .light(LightShaders.FLAT)
+                        .cardinalLightingMode(shaded ? CardinalLightingMode.CHUNK : CardinalLightingMode.OFF)
+                        .build();
+            }).build());
+
+    public static Model flatChunkBlock(BlockState state) {
+        return FLAT_CHUNK_BLOCKS.get(state);
+    }
 
     private final HighSpeedTrackBlockEntity blockEntity;
     private final BlockPos pos;
@@ -88,8 +121,9 @@ public final class HighSpeedTrackVisual extends AbstractVisual
         double boundaryLift = CantMath.innerRailLiftBlocks(boundaryCantRad);
         float axisYaw = CantTrackGeometry.junctionAxisYawRad(state);
 
+        int junctionLight = LevelRenderer.getLightColor(this.level, this.pos);
         TransformedInstance junctionInst = instancerProvider()
-                .instancer(InstanceTypes.TRANSFORMED, Models.block(renderModelState))
+                .instancer(InstanceTypes.TRANSFORMED, flatChunkBlock(renderModelState))
                 .createInstance();
         junctionInst.setIdentityTransform()
                 .translate(visualPos.getX(), visualPos.getY() + (float) boundaryLift, visualPos.getZ())
@@ -98,13 +132,14 @@ public final class HighSpeedTrackVisual extends AbstractVisual
                 .rotateZ((float) boundaryCantRad)
                 .rotateY(-axisYaw)
                 .translate(-0.5f, -0.125f, -0.5f)
+                .light(junctionLight)
                 .setChanged();
         allInstances.add(junctionInst);
 
         if (Math.abs(boundaryCantRad) > 0.005) {
             float skirtH = (float) Math.max(0.14, CantMath.outerRailElevationBlocks(boundaryCantRad) + 0.14);
             TransformedInstance junctionSkirt = instancerProvider()
-                    .instancer(InstanceTypes.TRANSFORMED, Models.block(Blocks.SMOOTH_STONE.defaultBlockState()))
+                    .instancer(InstanceTypes.TRANSFORMED, flatChunkBlock(Blocks.SMOOTH_STONE.defaultBlockState()))
                     .createInstance();
             junctionSkirt.setIdentityTransform()
                     .translate(visualPos.getX(), visualPos.getY() + (float) boundaryLift, visualPos.getZ())
@@ -113,6 +148,7 @@ public final class HighSpeedTrackVisual extends AbstractVisual
                     .rotateZ((float) boundaryCantRad)
                     .scale(2.15f, skirtH, 1.35f)
                     .translate(-0.5f, -1.0f, -0.5f)
+                    .light(junctionLight)
                     .setChanged();
             allInstances.add(junctionSkirt);
         }
@@ -143,27 +179,28 @@ public final class HighSpeedTrackVisual extends AbstractVisual
         var tieInstancer = instancerProvider().instancer(InstanceTypes.TRANSFORMED, SpecialModels.flatChunk(holder.tie()));
         var leftInstancer = instancerProvider().instancer(InstanceTypes.TRANSFORMED, SpecialModels.flatChunk(holder.leftSegment()));
         var rightInstancer = instancerProvider().instancer(InstanceTypes.TRANSFORMED, SpecialModels.flatChunk(holder.rightSegment()));
-        var skirtInstancer = instancerProvider().instancer(InstanceTypes.TRANSFORMED, Models.block(Blocks.SMOOTH_STONE.defaultBlockState()));
+        var skirtInstancer = instancerProvider().instancer(InstanceTypes.TRANSFORMED, flatChunkBlock(Blocks.SMOOTH_STONE.defaultBlockState()));
 
         PoseStack baseStack = new PoseStack();
         TransformStack.of(baseStack).translate(this.visualPos);
 
         for (CantTrackGeometry.SegmentPose seg : segments) {
+            int segLight = LevelRenderer.getLightColor(this.level, seg.lightPos());
             TransformedInstance tie = tieInstancer.createInstance();
-            tie.setTransform(baseStack).mul(seg.tiePose()).setChanged();
+            tie.setTransform(baseStack).mul(seg.tiePose()).light(segLight).setChanged();
             allInstances.add(tie);
 
             TransformedInstance left = leftInstancer.createInstance();
-            left.setTransform(baseStack).mul(seg.leftRailPose()).setChanged();
+            left.setTransform(baseStack).mul(seg.leftRailPose()).light(segLight).setChanged();
             allInstances.add(left);
 
             TransformedInstance right = rightInstancer.createInstance();
-            right.setTransform(baseStack).mul(seg.rightRailPose()).setChanged();
+            right.setTransform(baseStack).mul(seg.rightRailPose()).light(segLight).setChanged();
             allInstances.add(right);
 
             if (seg.skirtPose() != null) {
                 TransformedInstance skirt = skirtInstancer.createInstance();
-                skirt.setTransform(baseStack).mul(seg.skirtPose()).setChanged();
+                skirt.setTransform(baseStack).mul(seg.skirtPose()).light(segLight).setChanged();
                 allInstances.add(skirt);
             }
         }
