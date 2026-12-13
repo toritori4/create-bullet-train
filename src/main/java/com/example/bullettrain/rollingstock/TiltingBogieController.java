@@ -558,7 +558,8 @@ public final class TiltingBogieController {
         double pos = Mth.clamp(tp.position, 0.0, edgeLen);
 
         var travelDir = cursor.travelDirCopy();
-        var rawDir = raw.getDirectionAt(Mth.clamp(pos / edgeLen, 0.0, 1.0));
+        // TrackEdge#getDirectionAt(double) takes distance in blocks [0, edgeLen]
+        var rawDir = raw.getDirectionAt(pos);
         double align = rawDir.x * travelDir.x + rawDir.y * travelDir.y + rawDir.z * travelDir.z;
 
         DirectedTrackEdge directed;
@@ -638,7 +639,8 @@ public final class TiltingBogieController {
             slope = 0.0;
         }
 
-        var dir = raw.getDirectionAt(t);
+        // TrackEdge#getDirectionAt(double) takes distance in blocks [0, edgeLen]
+        var dir = raw.getDirectionAt(clampedS);
         double horizLen = Math.hypot(dir.x, dir.z);
         double fwdX = horizLen > 1.0e-6 ? (dir.x / horizLen) : 1.0;
         double fwdZ = horizLen > 1.0e-6 ? (dir.z / horizLen) : 0.0;

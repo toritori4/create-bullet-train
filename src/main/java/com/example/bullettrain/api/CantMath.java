@@ -75,8 +75,9 @@ public final class CantMath {
         if (spanT < 1.0e-5) {
             return 0.0;
         }
-        Vec3 d0 = horizontalNormalized(edge.getDirectionAt(t0));
-        Vec3 d1 = horizontalNormalized(edge.getDirectionAt(t1));
+        // TrackEdge#getDirectionAt(double) takes distance in blocks [0, length], NOT normalized t [0, 1].
+        Vec3 d0 = horizontalNormalized(edge.getDirectionAt(t0 * len));
+        Vec3 d1 = horizontalNormalized(edge.getDirectionAt(t1 * len));
         if (d0 == null || d1 == null) {
             return 0.0;
         }

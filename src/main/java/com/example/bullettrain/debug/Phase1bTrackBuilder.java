@@ -241,7 +241,15 @@ public final class Phase1bTrackBuilder {
                     continue;
                 }
                 for (TrackEdge edge : out.values()) {
-                    if (edge != null && edge.isTurn() && ModTrackMaterials.isHighSpeedSlabEdge(edge)) {
+                    if (edge != null && edge.isTurn()
+                            && com.example.bullettrain.track.TrackEdgeKey.isCanonicalDirection(edge)
+                            && ModTrackMaterials.isHighSpeedSlabEdge(edge)) {
+                        // Skip diverging siding curves directly attached to a degree-3 turnout node
+                        Map<TrackNode, TrackEdge> deg1 = graph.getConnectionsFrom(edge.node1);
+                        Map<TrackNode, TrackEdge> deg2 = graph.getConnectionsFrom(edge.node2);
+                        if ((deg1 != null && deg1.size() >= 3) || (deg2 != null && deg2.size() >= 3)) {
+                            continue;
+                        }
                         var curv = com.example.bullettrain.api.CantMath.analyzeEdgeCurvature(edge);
                         double signedCant = Math.abs(curv.meanSignedCurvature()) > com.example.bullettrain.api.CantMath.CURVATURE_EPS
                                 ? Math.copySign(Math.abs(cantRad), curv.meanSignedCurvature())
