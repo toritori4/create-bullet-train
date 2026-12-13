@@ -83,6 +83,9 @@ public final class CantPreviewEffect implements Effect {
                 TransformStack.of(baseStack).translate(visualOrigin);
 
                 TrackMaterial.TrackModelHolder holder = bc.getMaterial().getModelHolder();
+                if (holder == null || holder.tie().get() == null || holder.leftSegment().get() == null || holder.rightSegment().get() == null) {
+                    continue;
+                }
                 var tieInst = ctx.instancerProvider().instancer(InstanceTypes.TRANSFORMED, SpecialModels.flatChunk(holder.tie()));
                 var leftInst = ctx.instancerProvider().instancer(InstanceTypes.TRANSFORMED, SpecialModels.flatChunk(holder.leftSegment()));
                 var rightInst = ctx.instancerProvider().instancer(InstanceTypes.TRANSFORMED, SpecialModels.flatChunk(holder.rightSegment()));

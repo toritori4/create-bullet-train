@@ -5,6 +5,7 @@ import com.example.bullettrain.track.HighSpeedTrackBlockEntity;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.simibubi.create.content.trains.track.BezierConnection;
+import com.simibubi.create.content.trains.track.TrackBlock;
 import com.simibubi.create.content.trains.track.TrackMaterial;
 import com.simibubi.create.foundation.blockEntity.renderer.SafeBlockEntityRenderer;
 import dev.engine_room.flywheel.api.visualization.VisualizationManager;
@@ -43,8 +44,11 @@ public final class HighSpeedTrackRenderer extends SafeBlockEntityRenderer<HighSp
 
         VertexConsumer vb = buffer.getBuffer(RenderType.cutoutMipped());
         BlockState state = be.getBlockState();
+        BlockState renderModelState = state.hasProperty(TrackBlock.HAS_BE)
+                ? state.setValue(TrackBlock.HAS_BE, false)
+                : state;
         BlockState air = Blocks.AIR.defaultBlockState();
-        BlockState slab = Blocks.SMOOTH_STONE_SLAB.defaultBlockState();
+        BlockState skirtBlock = Blocks.SMOOTH_STONE.defaultBlockState();
 
         // 1. Junction block itself tilted at boundary cant
         double boundaryCant = CantTrackGeometry.resolveJunctionBoundaryCantRad(level, be);
@@ -52,12 +56,12 @@ public final class HighSpeedTrackRenderer extends SafeBlockEntityRenderer<HighSp
         float axisYaw = CantTrackGeometry.junctionAxisYawRad(state);
         ms.pushPose();
         ms.translate(0.0, boundaryLift, 0.0);
-        CachedBuffers.block(state)
-                .center()
+        CachedBuffers.block(renderModelState)
+                .translate(0.5f, 0.125f, 0.5f)
                 .rotateY(axisYaw)
                 .rotateZ((float) boundaryCant)
                 .rotateY(-axisYaw)
-                .uncenter()
+                .translate(-0.5f, -0.125f, -0.5f)
                 .light(light)
                 .renderInto(ms, vb);
         ms.popPose();
@@ -69,6 +73,9 @@ public final class HighSpeedTrackRenderer extends SafeBlockEntityRenderer<HighSp
             }
             List<CantTrackGeometry.SegmentPose> segments = CantTrackGeometry.buildCantedSegments(level.dimension(), bc, null);
             TrackMaterial.TrackModelHolder holder = bc.getMaterial().getModelHolder();
+            if (holder == null || holder.tie().get() == null) {
+                continue;
+            }
             for (CantTrackGeometry.SegmentPose seg : segments) {
                 int segLight = LevelRenderer.getLightColor(level, seg.lightPos());
 
@@ -90,7 +97,7 @@ public final class HighSpeedTrackRenderer extends SafeBlockEntityRenderer<HighSp
                 if (seg.skirtPose() != null) {
                     ms.pushPose();
                     ms.mulPose(seg.skirtPose().pose());
-                    CachedBuffers.block(slab).light(segLight).renderInto(ms, vb);
+                    CachedBuffers.block(skirtBlock).light(segLight).renderInto(ms, vb);
                     ms.popPose();
                 }
             }

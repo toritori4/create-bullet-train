@@ -4,7 +4,9 @@ import com.example.bullettrain.api.CantMath;
 import com.example.bullettrain.track.HighSpeedTrackBlockEntity;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.simibubi.create.content.trains.track.BezierConnection;
+import com.simibubi.create.content.trains.track.TrackBlock;
 import com.simibubi.create.content.trains.track.TrackMaterial;
+import net.minecraft.world.level.block.state.BlockState;
 import com.simibubi.create.foundation.render.SpecialModels;
 import dev.engine_room.flywheel.api.instance.Instance;
 import dev.engine_room.flywheel.api.visual.BlockEntityVisual;
@@ -76,37 +78,41 @@ public final class HighSpeedTrackVisual extends AbstractVisual
             return;
         }
 
-        // 1. Render junction block itself tilted at boundary cant angle (replaces vanilla chunk mesh when HAS_BE=true)
+        // 1. Render junction block itself tilted at boundary cant angle (replaces vanilla chunk mesh when HAS_BE=true).
+        //    Pass HAS_BE=false to Models.block so BakedModelBufferer sees RenderShape.MODEL (not ENTITYBLOCK_ANIMATED).
+        BlockState state = this.blockEntity.getBlockState();
+        BlockState renderModelState = state.hasProperty(TrackBlock.HAS_BE)
+                ? state.setValue(TrackBlock.HAS_BE, false)
+                : state;
         double boundaryCantRad = CantTrackGeometry.resolveJunctionBoundaryCantRad(this.level, this.blockEntity);
         double boundaryLift = CantMath.innerRailLiftBlocks(boundaryCantRad);
-        float axisYaw = CantTrackGeometry.junctionAxisYawRad(this.blockEntity.getBlockState());
+        float axisYaw = CantTrackGeometry.junctionAxisYawRad(state);
 
         TransformedInstance junctionInst = instancerProvider()
-                .instancer(InstanceTypes.TRANSFORMED, Models.block(this.blockEntity.getBlockState()))
+                .instancer(InstanceTypes.TRANSFORMED, Models.block(renderModelState))
                 .createInstance();
         junctionInst.setIdentityTransform()
                 .translate(visualPos.getX(), visualPos.getY() + (float) boundaryLift, visualPos.getZ())
-                .center()
+                .translate(0.5f, 0.125f, 0.5f)
                 .rotateY(axisYaw)
                 .rotateZ((float) boundaryCantRad)
                 .rotateY(-axisYaw)
-                .uncenter()
+                .translate(-0.5f, -0.125f, -0.5f)
                 .setChanged();
         allInstances.add(junctionInst);
 
         if (Math.abs(boundaryCantRad) > 0.005) {
-            float skirtH = (float) Math.max(0.12, CantMath.outerRailElevationBlocks(boundaryCantRad) + 0.08);
-            float latShift = boundaryCantRad > 0.0 ? 0.45f : -0.45f;
+            float skirtH = (float) Math.max(0.14, CantMath.outerRailElevationBlocks(boundaryCantRad) + 0.14);
             TransformedInstance junctionSkirt = instancerProvider()
-                    .instancer(InstanceTypes.TRANSFORMED, Models.block(Blocks.SMOOTH_STONE_SLAB.defaultBlockState()))
+                    .instancer(InstanceTypes.TRANSFORMED, Models.block(Blocks.SMOOTH_STONE.defaultBlockState()))
                     .createInstance();
             junctionSkirt.setIdentityTransform()
-                    .translate(visualPos.getX(), visualPos.getY(), visualPos.getZ())
-                    .center()
+                    .translate(visualPos.getX(), visualPos.getY() + (float) boundaryLift, visualPos.getZ())
+                    .translate(0.5f, 0.05f, 0.5f)
                     .rotateY(axisYaw)
-                    .translate(latShift, -0.5f + skirtH * 0.5f, 0.0f)
-                    .scale(1.10f, skirtH, 1.05f)
-                    .uncenter()
+                    .rotateZ((float) boundaryCantRad)
+                    .scale(2.15f, skirtH, 1.35f)
+                    .translate(-0.5f, -1.0f, -0.5f)
                     .setChanged();
             allInstances.add(junctionSkirt);
         }
@@ -131,10 +137,13 @@ public final class HighSpeedTrackVisual extends AbstractVisual
         }
 
         TrackMaterial.TrackModelHolder holder = bc.getMaterial().getModelHolder();
+        if (holder == null || holder.tie().get() == null || holder.leftSegment().get() == null || holder.rightSegment().get() == null) {
+            return;
+        }
         var tieInstancer = instancerProvider().instancer(InstanceTypes.TRANSFORMED, SpecialModels.flatChunk(holder.tie()));
         var leftInstancer = instancerProvider().instancer(InstanceTypes.TRANSFORMED, SpecialModels.flatChunk(holder.leftSegment()));
         var rightInstancer = instancerProvider().instancer(InstanceTypes.TRANSFORMED, SpecialModels.flatChunk(holder.rightSegment()));
-        var skirtInstancer = instancerProvider().instancer(InstanceTypes.TRANSFORMED, Models.block(Blocks.SMOOTH_STONE_SLAB.defaultBlockState()));
+        var skirtInstancer = instancerProvider().instancer(InstanceTypes.TRANSFORMED, Models.block(Blocks.SMOOTH_STONE.defaultBlockState()));
 
         PoseStack baseStack = new PoseStack();
         TransformStack.of(baseStack).translate(this.visualPos);

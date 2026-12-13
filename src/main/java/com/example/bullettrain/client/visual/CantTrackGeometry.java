@@ -60,7 +60,6 @@ public final class CantTrackGeometry {
         int segCount = Math.max(1, bc.getSegmentCount());
         double edgeLen = Math.max(1.0e-3, bc.getLength());
         BlockPos originBlock = bc.bePositions.getFirst();
-        Vec3 originVec = Vec3.atLowerCornerOf(originBlock);
 
         List<SegmentPose> out = new ArrayList<>(segCount);
         Vec3 prevCenter = null;
@@ -74,10 +73,12 @@ public final class CantTrackGeometry {
             double s = frac * edgeLen;
             double theta = cfg != null ? cfg.evaluateDirectedCantRad(isCanon, s) : 0.0;
 
-            Vec3 relCenter = seg.position.subtract(originVec);
+            // BezierConnection.iterator() ALREADY yields seg.position relative to bePositions.getFirst() (+0.1875 Y)
+            Vec3 relCenter = seg.position;
             Vec3 upNormal = seg.faceNormal != null && seg.faceNormal.lengthSqr() > 1.0e-6
                     ? seg.faceNormal.normalize()
                     : new Vec3(0.0, 1.0, 0.0);
+            // Create's seg.normal points laterally toward the LEFT rail (so diff x seg.normal = +upNormal)
             Vec3 latNormal = seg.normal != null && seg.normal.lengthSqr() > 1.0e-6
                     ? seg.normal.normalize()
                     : new Vec3(1.0, 0.0, 0.0);
@@ -86,27 +87,13 @@ public final class CantTrackGeometry {
             double lift = CantMath.innerRailLiftBlocks(theta);
             Vec3 liftedCenter = relCenter.add(upNormal.scale(lift));
 
-            // Tilted lateral vector along the banked tie plane
+            // Positive cant (+theta = banking RIGHT) lifts LEFT rail (+latNormal) and lowers RIGHT rail (-latNormal)
             double cosT = Math.cos(theta);
             double sinT = Math.sin(theta);
-            // Note: in Create Segment, seg.normal points laterally; ensure sign matches right-hand roll around tangent
-            Vec3 tangent = seg.derivative != null && seg.derivative.lengthSqr() > 1.0e-8
-                    ? seg.derivative.normalize()
-                    : new Vec3(1.0, 0.0, 0.0);
-            Vec3 rightVec = tangent.cross(upNormal);
-            if (rightVec.lengthSqr() > 1.0e-8) {
-                rightVec = rightVec.normalize();
-            } else {
-                rightVec = latNormal;
-            }
-            // Right-hand roll by +theta around +tangent lifts LEFT rail (-rightVec) and lowers RIGHT rail (+rightVec)
-            Vec3 bankedLeftOffset = rightVec.scale(-CantMath.CREATE_TRACK_HALF_GAUGE_BLOCKS * cosT)
-                    .add(upNormal.scale(CantMath.CREATE_TRACK_HALF_GAUGE_BLOCKS * sinT));
-            Vec3 bankedRightOffset = rightVec.scale(CantMath.CREATE_TRACK_HALF_GAUGE_BLOCKS * cosT)
-                    .add(upNormal.scale(-CantMath.CREATE_TRACK_HALF_GAUGE_BLOCKS * sinT));
+            Vec3 bankedNormal = latNormal.scale(cosT).add(upNormal.scale(sinT)).normalize();
 
-            Vec3 currLeft = liftedCenter.add(bankedLeftOffset);
-            Vec3 currRight = liftedCenter.add(bankedRightOffset);
+            Vec3 currLeft = liftedCenter.add(bankedNormal.scale(CantMath.CREATE_TRACK_HALF_GAUGE_BLOCKS));
+            Vec3 currRight = liftedCenter.subtract(bankedNormal.scale(CantMath.CREATE_TRACK_HALF_GAUGE_BLOCKS));
 
             if (prevCenter == null) {
                 prevCenter = liftedCenter;
@@ -117,68 +104,68 @@ public final class CantTrackGeometry {
             }
 
             Vec3 diffCenter = liftedCenter.subtract(prevCenter);
-            Vec3 anglesCenter = TrackRenderer.getModelAngles(upNormal, diffCenter);
+            // TrackRenderer.getModelAngles(lateralNormal, diff) directly derives (pitch, yaw, roll) from bankedNormal
+            Vec3 anglesCenter = TrackRenderer.getModelAngles(bankedNormal, diffCenter);
             double midTheta = 0.5 * (prevTheta + theta);
-            float rollZ = (float) midTheta;
             boolean isEnd = (idx == 1 || idx == segCount);
             float scaleZ = isEnd ? 2.2f : 2.1f;
 
-            // Tie transform
+            // Tie transform (matches Create BezierConnection.SegmentAngles exactly)
             PoseStack tieStack = new PoseStack();
             TransformStack.of(tieStack)
                     .translate(prevCenter)
                     .rotateY((float) anglesCenter.y)
                     .rotateX((float) anglesCenter.x)
-                    .rotateZ((float) anglesCenter.z + rollZ)
+                    .rotateZ((float) anglesCenter.z)
                     .translate(-0.5f, -0.12890625f, 0.0f);
             PoseStack.Pose tiePose = tieStack.last();
 
-            // Left rail transform
+            // Left rail transform (matches Create BezierConnection.SegmentAngles exactly)
             Vec3 diffLeft = currLeft.subtract(prevLeft);
-            Vec3 anglesLeft = TrackRenderer.getModelAngles(upNormal, diffLeft);
+            Vec3 anglesLeft = TrackRenderer.getModelAngles(bankedNormal, diffLeft);
             PoseStack leftStack = new PoseStack();
             TransformStack.of(leftStack)
                     .translate(prevLeft)
                     .rotateY((float) anglesLeft.y)
                     .rotateX((float) anglesLeft.x)
-                    .rotateZ((float) anglesLeft.z + rollZ)
-                    .translate(0.0f, -0.12890625f, 0.0f)
-                    .scale(1.0f, 1.0f, (float) Math.max(0.25, diffLeft.length()) * scaleZ * 0.5f);
+                    .rotateZ((float) anglesLeft.z)
+                    .translate(0.0f, -0.12890625f, -0.03125f)
+                    .scale(1.0f, 1.0f, (float) diffLeft.length() * scaleZ);
             PoseStack.Pose leftPose = leftStack.last();
 
-            // Right rail transform
+            // Right rail transform (matches Create BezierConnection.SegmentAngles exactly)
             Vec3 diffRight = currRight.subtract(prevRight);
-            Vec3 anglesRight = TrackRenderer.getModelAngles(upNormal, diffRight);
+            Vec3 anglesRight = TrackRenderer.getModelAngles(bankedNormal, diffRight);
             PoseStack rightStack = new PoseStack();
             TransformStack.of(rightStack)
                     .translate(prevRight)
                     .rotateY((float) anglesRight.y)
                     .rotateX((float) anglesRight.x)
-                    .rotateZ((float) anglesRight.z + rollZ)
-                    .translate(0.0f, -0.12890625f, 0.0f)
-                    .scale(1.0f, 1.0f, (float) Math.max(0.25, diffRight.length()) * scaleZ * 0.5f);
+                    .rotateZ((float) anglesRight.z)
+                    .translate(0.0f, -0.12890625f, -0.03125f)
+                    .scale(1.0f, 1.0f, (float) diffRight.length() * scaleZ);
             PoseStack.Pose rightPose = rightStack.last();
 
-            // Wedge foundation skirt closing the outer-rail underside gap down to trackbed (y=0)
+            // Flush canted foundation skirt extending downward from underside of canted sleepers to trackbed
             PoseStack.Pose skirtPose = null;
             double absTheta = Math.abs(midTheta);
             if (absTheta > 0.005) {
                 double outerLiftH = CantMath.outerRailElevationBlocks(midTheta);
                 float segLen = (float) Math.max(0.45, diffCenter.length() * 1.15);
-                // Shift skirt laterally toward the lifted outer rail (+X in local frame when midTheta > 0, -X when < 0)
-                float lateralOffset = (float) (midTheta > 0.0 ? 0.45 : -0.45);
-                float skirtHeight = (float) Math.max(0.12, outerLiftH + 0.08);
+                float skirtHeight = (float) Math.max(0.14, outerLiftH + 0.14);
                 PoseStack skirtStack = new PoseStack();
                 TransformStack.of(skirtStack)
-                        .translate(prevCenter.x, prevCenter.y - lift, prevCenter.z)
+                        .translate(prevCenter)
                         .rotateY((float) anglesCenter.y)
                         .rotateX((float) anglesCenter.x)
-                        .translate(lateralOffset - 0.5f, 0.0f, 0.0f)
-                        .scale(1.10f, skirtHeight, segLen);
+                        .rotateZ((float) anglesCenter.z)
+                        .translate(0.0f, -0.135f, 0.0f)
+                        .scale(2.15f, skirtHeight, segLen)
+                        .translate(-0.5f, -1.0f, 0.0f);
                 skirtPose = skirtStack.last();
             }
 
-            BlockPos lightPos = BlockPos.containing(seg.position);
+            BlockPos lightPos = originBlock.offset(BlockPos.containing(relCenter));
             out.add(new SegmentPose(tiePose, leftPose, rightPose, skirtPose, lightPos, midTheta));
 
             prevCenter = liftedCenter;

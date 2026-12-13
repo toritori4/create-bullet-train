@@ -259,6 +259,9 @@ public final class Phase1bTrackBuilder {
         for (BlockPos pos : positions) {
             if (level.getBlockEntity(pos) instanceof TrackBlockEntity be) {
                 be.removeInboundConnections(false);
+                for (BlockPos connKey : new java.util.ArrayList<>(be.getConnections().keySet())) {
+                    be.removeConnection(connKey);
+                }
             }
             BlockState old = level.getBlockState(pos);
             if (!old.isAir()) {

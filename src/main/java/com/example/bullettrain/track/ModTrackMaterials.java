@@ -23,7 +23,7 @@ public final class ModTrackMaterials {
             .particle(ResourceLocation.withDefaultNamespace("block/smooth_stone"))
             .sleeper(Blocks.SMOOTH_STONE_SLAB)
             .trackType(TrackMaterial.TrackType.STANDARD)
-            .standardModels()
+            .defaultModels()
             .noRecipeGen()
             .build();
 
