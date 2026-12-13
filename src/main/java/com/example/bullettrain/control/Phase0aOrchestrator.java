@@ -94,6 +94,8 @@ public final class Phase0aOrchestrator {
     private final Map<UUID, CeeCircuitBridge.Phase4aEvaluation> lastPhase4a = new HashMap<>();
     private final Map<UUID, TiltingBogieController.ConsistDynamicsSnapshot> lastStage1bDynamics = new HashMap<>();
     private final Map<UUID, SyncCarriageVisualPayload> lastSentCarVisuals = new HashMap<>();
+    @Nullable
+    private UUID selectedCommandConsistId;
 
     // Phase 0B / 1A per-consist test bench states
     private final Map<UUID, Double> benchLoadTargetsBps = new HashMap<>();
@@ -840,6 +842,40 @@ public final class Phase0aOrchestrator {
         return ids;
     }
 
+    /**
+     * Returns the subset of {@link #activeTrainIds()} targeted by debug drive/recording commands
+     * (either the single consist chosen via {@code /btdebug phase1b select <prefix>}, or all active consists).
+     */
+    public List<UUID> commandTargetTrainIds() {
+        List<UUID> all = activeTrainIds();
+        UUID selected = selectedCommandConsistId;
+        if (selected != null && all.contains(selected)) {
+            return List.of(selected);
+        }
+        return all;
+    }
+
+    @Nullable
+    public UUID selectedCommandConsistId() {
+        return selectedCommandConsistId;
+    }
+
+    public String selectTargetConsist(@Nullable String prefix) {
+        if (prefix == null || prefix.isBlank() || "all".equalsIgnoreCase(prefix) || "clear".equalsIgnoreCase(prefix)) {
+            this.selectedCommandConsistId = null;
+            return "Cleared target consist filter (targeting all consists).";
+        }
+        String lower = prefix.trim().toLowerCase(Locale.ROOT);
+        for (UUID id : activeTrainIds()) {
+            if (id.toString().toLowerCase(Locale.ROOT).startsWith(lower)) {
+                this.selectedCommandConsistId = id;
+                return "Selected target consist " + shortId(id) + " (" + id + ").";
+            }
+        }
+        return "No active consist matched prefix '" + prefix + "'. Active: "
+                + activeTrainIds().stream().map(Phase0aOrchestrator::shortId).toList();
+    }
+
     public int totalActiveCarCount() {
         if (!lastConsists.isEmpty()) {
             int cars = 0;
@@ -949,7 +985,7 @@ public final class Phase0aOrchestrator {
     }
 
     public int queueInitialSpeedAll(double speedBps) {
-        List<UUID> ids = activeTrainIds();
+        List<UUID> ids = commandTargetTrainIds();
         for (UUID id : ids) {
             launchHintSpeedsBps.put(id, Math.abs(speedBps));
             physicsBridge.queueInitialSpeedBps(id, speedBps);
@@ -958,7 +994,7 @@ public final class Phase0aOrchestrator {
     }
 
     public int setTestDriveAll(@Nullable Double speedBps) {
-        List<UUID> ids = activeTrainIds();
+        List<UUID> ids = commandTargetTrainIds();
         for (UUID id : ids) {
             if (speedBps != null && speedBps > 0.0) {
                 launchHintSpeedsBps.put(id, speedBps);
@@ -969,7 +1005,7 @@ public final class Phase0aOrchestrator {
     }
 
     public int flipDirectionAll() {
-        List<UUID> ids = activeTrainIds();
+        List<UUID> ids = commandTargetTrainIds();
         int flipped = 0;
         double stopThreshold = Phase0aConfig.stopSpeedThresholdBps();
         for (UUID id : ids) {
@@ -1455,7 +1491,7 @@ public final class Phase0aOrchestrator {
     // -------------------------------------------------------------------------
 
     public Path startPhase1bRecording(MinecraftServer server, String testId, int runNo) throws IOException {
-        List<UUID> ids = activeTrainIds();
+        List<UUID> ids = commandTargetTrainIds();
         resetAllOriginsForRecording(ids);
         return phase1bTelemetryLogger.start(server, testId, runNo);
     }
@@ -1470,8 +1506,10 @@ public final class Phase0aOrchestrator {
     }
 
     public int setBogeyTierOverrideAll(@Nullable BogeyTier tier) {
-        tiltingController.setBogeyOverride(null, tier);
-        List<UUID> ids = activeTrainIds();
+        List<UUID> ids = commandTargetTrainIds();
+        if (selectedCommandConsistId == null) {
+            tiltingController.setBogeyOverride(null, tier);
+        }
         for (UUID id : ids) {
             tiltingController.setBogeyOverride(id, tier);
         }
@@ -1483,12 +1521,13 @@ public final class Phase0aOrchestrator {
         HighSpeedTrackSavedData cantData = level != null ? HighSpeedTrackSavedData.get(level) : null;
         sb.append(String.format(
                 Locale.ROOT,
-                "recording=%s(%s) bogey_override=%s max_cant=%.1fdeg max_roll_rate=%.2frad/s turnout_lim=%.1fb/s hunting_lim=%.1fb/s cant_edges=%d one_hop_recalcs=%d",
+                "recording=%s(%s) target=%s bogey_override=%s max_cant=%.1fdeg max_roll_rate=%.2frad/s turnout_lim=%.1fb/s hunting_lim=%.1fb/s cant_edges=%d one_hop_recalcs=%d",
                 phase1bTelemetryLogger.isRecording(),
                 phase1bTelemetryLogger.isRecording()
                         ? phase1bTelemetryLogger.activeTestId() + "_run" + phase1bTelemetryLogger.activeRunNo()
                                 + " rows=" + phase1bTelemetryLogger.rowsWritten()
                         : "idle",
+                selectedCommandConsistId != null ? shortId(selectedCommandConsistId) : "all",
                 tiltingController.getGlobalDebugBogeyOverride() != null
                         ? tiltingController.getGlobalDebugBogeyOverride().wireName()
                         : "auto",

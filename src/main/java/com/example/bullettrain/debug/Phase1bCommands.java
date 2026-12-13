@@ -87,9 +87,21 @@ public final class Phase1bCommands {
                                                         )))))
                                 .then(Commands.literal("build_conv_course")
                                         .executes(ctx -> buildConvCourse(ctx.getSource())))
+                                .then(Commands.literal("select")
+                                        .then(Commands.argument("consist", StringArgumentType.word())
+                                                .executes(ctx -> selectConsist(
+                                                        ctx.getSource(),
+                                                        StringArgumentType.getString(ctx, "consist")
+                                                ))))
                                 .then(Commands.literal("status")
                                         .executes(ctx -> showStatus(ctx.getSource()))))
         );
+    }
+
+    private int selectConsist(CommandSourceStack src, String prefix) {
+        String msg = orchestrator.selectTargetConsist(prefix);
+        src.sendSuccess(() -> Component.literal("[Phase1B] " + msg), true);
+        return 1;
     }
 
     private int startRecording(CommandSourceStack src, String testId, int runNo) {

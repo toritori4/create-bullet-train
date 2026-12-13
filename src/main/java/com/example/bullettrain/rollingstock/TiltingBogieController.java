@@ -558,7 +558,7 @@ public final class TiltingBogieController {
         double pos = Mth.clamp(tp.position, 0.0, edgeLen);
 
         var travelDir = cursor.travelDirCopy();
-        var rawDir = raw.getDirection(true);
+        var rawDir = raw.getDirectionAt(Mth.clamp(pos / edgeLen, 0.0, 1.0));
         double align = rawDir.x * travelDir.x + rawDir.y * travelDir.y + rawDir.z * travelDir.z;
 
         DirectedTrackEdge directed;
