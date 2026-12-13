@@ -465,7 +465,8 @@ public final class HighSpeedTrackSavedData extends SavedData {
             if (incoming == null || !incoming.canTravelTo(leavingEdge)) {
                 continue;
             }
-            Vec3 incomingEndDir = incoming.getDirection(false).scale(-1.0);
+            // TrackEdge#getDirection(false) already points forward into node2 (pos(1.0) - pos(0.75))
+            Vec3 incomingEndDir = incoming.getDirection(false);
             if (incomingEndDir.dot(departDir) >= ALIGN_DOT_THRESHOLD) {
                 return incoming;
             }
@@ -604,7 +605,8 @@ public final class HighSpeedTrackSavedData extends SavedData {
         if (out == null || out.size() != 2) {
             return null;
         }
-        Vec3 arriveDir = enteringEdge.getDirection(false).scale(-1.0);
+        // TrackEdge#getDirection(false) already points forward into node2 (pos(1.0) - pos(0.75))
+        Vec3 arriveDir = enteringEdge.getDirection(false);
         for (TrackEdge cand : out.values()) {
             if (cand == null || cand.isInterDimensional() || cand.node2.equals(enteringEdge.node1)) {
                 continue;
