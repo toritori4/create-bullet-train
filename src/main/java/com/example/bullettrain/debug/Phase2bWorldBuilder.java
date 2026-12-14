@@ -3,6 +3,9 @@ package com.example.bullettrain.debug;
 import com.example.bullettrain.registry.ModBlocks;
 import com.george_vi.electroenergetics.CEEBlocks;
 import com.george_vi.electroenergetics.CEEWireTypes;
+import com.george_vi.electroenergetics.content.electronic_components.resistor.ResistorBlockEntity;
+import com.george_vi.electroenergetics.content.electronic_components.resistor.ResistorDevice;
+import com.george_vi.electroenergetics.devices.device.DevicesSavedData;
 import com.george_vi.electroenergetics.foundation.nodes.InWorldNode;
 import com.george_vi.electroenergetics.simulation.infrastructure.InfrastructureSavedData;
 import net.minecraft.core.BlockPos;
@@ -72,6 +75,62 @@ public final class Phase2bWorldBuilder {
             sd.connect(absorberGnd, groundNode, CEEWireTypes.COPPER.get());
         }
         return new AbsorberPlacementResult(absorberPos, gndPos, catenaryTerminalPos, wiredHv, wiredGnd);
+    }
+
+    /**
+     * Inserts or removes a real CEE {@code creative_resistor} in series between two adjacent catenary
+     * holders (default Feeder 2 {@code (1505,-54,-10) <-> (1545,-54,-10)}) to construct a reproducible
+     * high-impedance feeder section for {@code 2B-T1} absorber activation ({@code > 15.5 kV}) and
+     * overvoltage fade ({@code 18.0 -> 19.5 kV}, {@code <= 20.0 kV}) verification.
+     */
+    public static String setHighZFeederSection(
+            ServerLevel level,
+            BlockPos holderA,
+            BlockPos holderB,
+            boolean enable,
+            double resistanceOhm
+    ) {
+        BlockPos resPos = new BlockPos(
+                (holderA.getX() + holderB.getX()) / 2,
+                holderA.getY(),
+                holderA.getZ() + 2
+        );
+        InfrastructureSavedData sd = InfrastructureSavedData.load(level);
+        InWorldNode nodeA = new InWorldNode(0, holderA);
+        InWorldNode nodeB = new InWorldNode(0, holderB);
+
+        if (enable) {
+            sd.removeCatenary(holderA, holderB);
+            level.setBlock(resPos, CEEBlocks.CREATIVE_RESISTOR.get().defaultBlockState(), 3);
+            CEEBlocks.CREATIVE_RESISTOR.get().ensureNodesExist(level, resPos, level.getBlockState(resPos));
+            if (level.getBlockEntity(resPos) instanceof ResistorBlockEntity rbe) {
+                rbe.setResistance(resistanceOhm);
+            }
+            ResistorDevice dev = DevicesSavedData.load(level).getDevice(resPos, ResistorDevice.class);
+            if (dev != null && dev.properties != null) {
+                dev.properties.resistance = resistanceOhm;
+            }
+            InWorldNode r0 = new InWorldNode(0, resPos);
+            InWorldNode r1 = new InWorldNode(1, resPos);
+            if (!sd.isConnected(nodeA, r0)) {
+                sd.connect(nodeA, r0, CEEWireTypes.COPPER.get());
+            }
+            if (!sd.isConnected(r1, nodeB)) {
+                sd.connect(r1, nodeB, CEEWireTypes.COPPER.get());
+            }
+            sd.setDirty();
+            sd.wireSimulationState.reloadLazyConnections();
+            return "ENABLED high-Z series creative_resistor (" + resistanceOhm + " Ohm) at " + resPos.toShortString()
+                    + " between " + holderA.toShortString() + " and " + holderB.toShortString();
+        } else {
+            sd.removeNodes(resPos);
+            level.setBlock(resPos, Blocks.AIR.defaultBlockState(), 3);
+            sd.connectCatenary(holderA, holderB);
+            sd.setDirty();
+            sd.wireSimulationState.reloadLazyConnections();
+            return "RESTORED direct catenary span " + holderA.toShortString() + " <-> " + holderB.toShortString()
+                    + " (removed resistor at " + resPos.toShortString() + ")";
+        }
     }
 
     /**

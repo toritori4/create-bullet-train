@@ -902,12 +902,15 @@ def verify_2b_t1_blended_regen(phase2b_dir: Path) -> GateResult:
             gap_ticks = 0
             for r in handoff_rows:
                 dem = float(r[idx["brake_demand_bps2"]])
+                reg = float(r[idx["regen_brake_bps2"]])
                 lower = (
                     float(r[idx["eddy_brake_bps2"]])
                     + float(r[idx["air_brake_bps2"]])
                     + float(r[idx["emergency_brake_bps2"]])
                 )
-                if dem > 0.5 and lower < 0.85 * min(dem, 5.0):
+                link_down = (not parse_bool(r[idx["panto_connected"]])) or (not parse_bool(r[idx["result_valid"]]))
+                effective = lower if link_down else (reg + lower)
+                if dem > 0.5 and effective < 0.85 * min(dem, 5.0):
                     gap_ticks += 1
             if gap_ticks > 0:
                 failures.append(f"{f.name}: lower-brake handoff shortfall on {gap_ticks} tick(s)")

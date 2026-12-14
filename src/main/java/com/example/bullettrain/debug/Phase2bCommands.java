@@ -137,6 +137,17 @@ public final class Phase2bCommands {
                                                                 IntegerArgumentType.getInteger(ctx, "track_y"),
                                                                 IntegerArgumentType.getInteger(ctx, "track_z")
                                                         )))))
+                                .then(Commands.literal("set_high_z_feeder")
+                                        .then(Commands.literal("off")
+                                                .executes(ctx -> setHighZFeeder(ctx.getSource(), false, 0.0)))
+                                        .then(Commands.literal("on")
+                                                .executes(ctx -> setHighZFeeder(ctx.getSource(), true, 350.0))
+                                                .then(Commands.argument("ohm", DoubleArgumentType.doubleArg(10.0, 5000.0))
+                                                        .executes(ctx -> setHighZFeeder(
+                                                                ctx.getSource(),
+                                                                true,
+                                                                DoubleArgumentType.getDouble(ctx, "ohm")
+                                                        )))))
                                 .then(Commands.literal("status")
                                         .executes(ctx -> showStatus(ctx.getSource()))))
         );
@@ -364,6 +375,21 @@ public final class Phase2bCommands {
                 "[Phase2B] Built Stage 2B test tunnels along y=%d, z=%d (%d blocks): Plain=[%d..%d], Hooded=[%d..%d] (flared+slatted hoods at 900..919 & 1041..1060)",
                 trackY, trackZ, r.blocksPlaced(), r.plainStartX(), r.plainEndX(), r.hoodStartX(), r.hoodEndX()
         )), true);
+        return 1;
+    }
+
+    private int setHighZFeeder(CommandSourceStack src, boolean enable, double ohm) {
+        if (!verifySafeOfflineWorldEdit(src)) {
+            return 0;
+        }
+        String msg = Phase2bWorldBuilder.setHighZFeederSection(
+                src.getLevel(),
+                new BlockPos(1505, -54, -10),
+                new BlockPos(1545, -54, -10),
+                enable,
+                ohm
+        );
+        src.sendSuccess(() -> Component.literal("[Phase2B] " + msg), true);
         return 1;
     }
 

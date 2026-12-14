@@ -156,7 +156,7 @@ public final class BlendedBrakeController {
                 && !p4a.bridgingDetected()
                 && p4a.wireVoltageV() >= Phase0bConfig.minOperatingVoltageV();
 
-        double ovFadeFactor = 0.0;
+        double ovFadeFactor = 1.0;
         double regenDecel = 0.0;
         double regenRequestedW = 0.0;
         boolean regenFadedOrFailed = false;
