@@ -164,6 +164,18 @@ public final class Phase2bCommands {
                                                                 IntegerArgumentType.getInteger(ctx, "start_x"),
                                                                 IntegerArgumentType.getInteger(ctx, "length_b")
                                                         )))))
+                                .then(Commands.literal("pregen_box")
+                                        .then(Commands.argument("min_x", IntegerArgumentType.integer())
+                                                .then(Commands.argument("max_x", IntegerArgumentType.integer())
+                                                        .then(Commands.argument("min_z", IntegerArgumentType.integer())
+                                                                .then(Commands.argument("max_z", IntegerArgumentType.integer())
+                                                                        .executes(ctx -> pregenBox(
+                                                                                ctx.getSource(),
+                                                                                IntegerArgumentType.getInteger(ctx, "min_x"),
+                                                                                IntegerArgumentType.getInteger(ctx, "max_x"),
+                                                                                IntegerArgumentType.getInteger(ctx, "min_z"),
+                                                                                IntegerArgumentType.getInteger(ctx, "max_z")
+                                                                        )))))))
                                 .then(Commands.literal("status")
                                         .executes(ctx -> showStatus(ctx.getSource()))))
         );
@@ -439,6 +451,15 @@ public final class Phase2bCommands {
             return 0;
         }
         String msg = Phase2bWorldBuilder.extendUngenCorridors(src.getLevel(), startX, length, -60);
+        src.sendSuccess(() -> Component.literal("[Phase2B] " + msg), true);
+        return 1;
+    }
+
+    private int pregenBox(CommandSourceStack src, int minX, int maxX, int minZ, int maxZ) {
+        if (!verifySafeOfflineWorldEdit(src)) {
+            return 0;
+        }
+        String msg = Phase2bWorldBuilder.pregenBoxChunks(src.getLevel(), minX, maxX, minZ, maxZ);
         src.sendSuccess(() -> Component.literal("[Phase2B] " + msg), true);
         return 1;
     }

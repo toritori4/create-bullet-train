@@ -226,6 +226,21 @@ public final class Phase2bWorldBuilder {
      * pre-generating lateral halo chunks ({@code |dz| > 0}), leaving the +/-12 chunk propagation zone
      * genuinely ungenerated for {@code 2B-T4} {@code *_ungen} testing.
      */
+    public static String pregenBoxChunks(ServerLevel level, int minX, int maxX, int minZ, int maxZ) {
+        int minCx = minX >> 4;
+        int maxCx = maxX >> 4;
+        int minCz = minZ >> 4;
+        int maxCz = maxZ >> 4;
+        int count = 0;
+        for (int cx = minCx; cx <= maxCx; cx++) {
+            for (int cz = minCz; cz <= maxCz; cz++) {
+                level.getChunk(cx, cz, ChunkStatus.FULL, true);
+                count++;
+            }
+        }
+        return "Pregenerated " + count + " FULL chunks covering X=[" + minX + ".." + maxX + "], Z=[" + minZ + ".." + maxZ + "]";
+    }
+
     public static String extendUngenCorridors(ServerLevel level, int startX, int length, int trackY) {
         Block rawTrack = BuiltInRegistries.BLOCK.get(ResourceLocation.fromNamespaceAndPath("create", "track"));
         Block rawHolder = BuiltInRegistries.BLOCK.get(ResourceLocation.fromNamespaceAndPath("electroenergetics", "catenary_holder"));

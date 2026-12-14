@@ -42,6 +42,7 @@ run/logs/bullet_train/*
 run/logs/bullet_train/phase0a/*
 !run/logs/bullet_train/phase0a/*.csv
 run-client/
+run-baseline/
 !**/src/**/run/
 **/src/generated/**/.cache/
 repo/

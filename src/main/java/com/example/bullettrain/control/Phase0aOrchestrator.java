@@ -278,7 +278,6 @@ public final class Phase0aOrchestrator {
         ResourceKey<Level> dim = level.dimension();
 
         List<TrainConsistSnapshot> consists = TrainConsistSnapshot.discoverConsists(level, container, preferredTravelDirs);
-        preloader.syncMultiConsistBudget(consists.size());
 
         Set<UUID> liveConsistsInThisLevel = new HashSet<>();
         for (TrainConsistSnapshot consist : consists) {
@@ -286,6 +285,9 @@ public final class Phase0aOrchestrator {
             liveConsistsInThisLevel.add(consistId);
             consistDimensions.put(consistId, dim);
             lastConsists.put(consistId, consist);
+        }
+        preloader.syncMultiConsistBudget(lastConsists.size());
+        for (TrainConsistSnapshot consist : consists) {
             tickConsist(level, consist, consists.size(), obsTick, targetTick);
         }
 
@@ -863,6 +865,12 @@ public final class Phase0aOrchestrator {
         );
 
         RegenAbsorberDevice.AbsorberSummary absorberSummary = RegenAbsorberDevice.summarizeDimension(level.dimension());
+        int totalPendingNewGen = 0;
+        int totalNewGenReqs = 0;
+        for (SplineChunkPreloader.PreloadSnapshot snap : lastPreloadSnapshots.values()) {
+            totalPendingNewGen += snap.pendingNewGenChunks();
+            totalNewGenReqs += snap.newGenRequestsThisTick();
+        }
         TrainPhysicsBridge.Phase2bTickContext phase2bCtx = new TrainPhysicsBridge.Phase2bTickContext(
                 consist.carCount(),
                 playersOnline,
@@ -912,8 +920,8 @@ public final class Phase0aOrchestrator {
                 preload.hsrAddedChunks(),
                 preload.tier1EffectiveChunks(),
                 preload.tier2EffectiveChunks(),
-                preload.pendingNewGenChunks(),
-                preload.newGenRequestsThisTick(),
+                totalPendingNewGen,
+                totalNewGenReqs,
                 this.lastServerTickMs,
                 activeBenchTag
         );
@@ -1569,7 +1577,7 @@ public final class Phase0aOrchestrator {
     }
 
     public int setBenchLoadAll(@Nullable Double targetBps) {
-        List<UUID> ids = activeTrainIds();
+        List<UUID> ids = commandTargetTrainIds();
         for (UUID id : ids) {
             if (targetBps == null || targetBps <= 0.0) {
                 benchLoadTargetsBps.remove(id);
