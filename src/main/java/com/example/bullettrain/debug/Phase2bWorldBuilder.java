@@ -282,8 +282,17 @@ public final class Phase2bWorldBuilder {
             }
             TrackPropagator.onRailAdded(level, new BlockPos(startX + length - 1, trackY, trackZ), trackState);
 
-            // Extend catenary from nearest existing holder <= startX
-            int anchorX = ((startX - 5) / 40) * 40 + 5;
+            // Extend catenary from the actual easternmost existing holder <= startX (scans back up to 400 b)
+            int anchorX = -1;
+            for (int sx = startX; sx >= Math.max(0, startX - 400); sx--) {
+                if (level.getBlockState(new BlockPos(sx, holderY, trackZ)).is(rawHolder)) {
+                    anchorX = sx;
+                    break;
+                }
+            }
+            if (anchorX < 0) {
+                anchorX = ((startX - 5) / 40) * 40 + 5;
+            }
             List<BlockPos> holders = new ArrayList<>();
             BlockPos anchorPos = new BlockPos(anchorX, holderY, trackZ);
             if (!level.getBlockState(anchorPos).is(rawHolder)) {

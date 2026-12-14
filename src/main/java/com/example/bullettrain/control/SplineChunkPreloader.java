@@ -177,6 +177,8 @@ public final class SplineChunkPreloader {
         boolean lastBudgetCapped;
         int stoppedContinuousTicks;
         int lastNewGenRequestsThisTick;
+        int lastPendingNewGenChunks;
+        final LongOpenHashSet prevPendingNewGenSet = new LongOpenHashSet();
 
         TrainPreloadState(UUID trainId, ResourceKey<Level> dimension) {
             this.trainId = trainId;
@@ -494,30 +496,29 @@ public final class SplineChunkPreloader {
         }
 
         // 4. Extend NEW forward Tier 2 permits ONLY when not frozen and not derailed, respecting globalBudgetCap
-        //    and Stage 2B per-consist ungenerated chunk request throttle (default 2 new-gen requests/tick).
+        //    and Stage 2B per-consist ungenerated chunk request throttle (at most 1 forward corridor chunk/tick
+        //    = 320 b/s extension rate, 4x faster than 80 b/s cruise, and back-pressure pause if >= 8 in-flight
+        //    worldgen chunks exist on this consist so new-gen rate stays <= 2/tick and concurrent <= 10/consist).
         boolean budgetCapped = false;
-        int newGenRequestsThisTick = 0;
-        int maxNewGenPerTick = Phase2Config.maxNewGenRequestsPerTick();
+        int maxNewGenPerTick = Math.max(1, Phase2Config.maxNewGenRequestsPerTick());
+        int maxCorridorAddsThisTick = Math.max(1, maxNewGenPerTick / 2); // 1 corridor chunk -> <=2 lateral FULL chunks
+        int corridorAddsThisTick = 0;
         LongOpenHashSet knownGen = knownGeneratedChunksByDim.computeIfAbsent(dim, k -> new LongOpenHashSet());
-        if (!state.permitFrozen && !cursor.isDerailed()) {
+        if (!state.permitFrozen && !cursor.isDerailed() && state.lastPendingNewGenChunks < 8) {
             for (long chunkLong : orderedForwardChunks) {
                 if (state.tier1Chunks.contains(chunkLong) || state.tier2StickyChunks.containsKey(chunkLong)) {
                     continue;
                 }
-                int cx = ChunkPos.getX(chunkLong);
-                int cz = ChunkPos.getZ(chunkLong);
-                boolean needsGen = isCorridorChunkUngenerated(chunkSource, knownGen, cx, cz);
-                if (needsGen && newGenRequestsThisTick >= maxNewGenPerTick) {
-                    // Throttle ungenerated chunk submission rate without marking budget exhaustion
+                if (corridorAddsThisTick >= maxCorridorAddsThisTick) {
                     break;
                 }
+                int cx = ChunkPos.getX(chunkLong);
+                int cz = ChunkPos.getZ(chunkLong);
                 int additional = countAdditionalEffectiveChunks(dim, cx, cz, TIER_2_TICKET_DISTANCE);
                 if (getEffectiveLoadedChunks() + additional <= this.globalBudgetCap) {
                     state.tier2StickyChunks.put(chunkLong, currentTick);
                     addRegionTicketAndAccount(chunkSource, dim, trainId, TIER_2_PERMIT, TIER_2_TICKET_DISTANCE, chunkLong);
-                    if (needsGen) {
-                        newGenRequestsThisTick++;
-                    }
+                    corridorAddsThisTick++;
                 } else {
                     // Sticky Permit invariant: stop extending ONLY; NEVER revoke existing permits!
                     budgetCapped = true;
@@ -526,10 +527,10 @@ public final class SplineChunkPreloader {
             }
         }
         state.lastBudgetCapped = budgetCapped;
-        state.lastNewGenRequestsThisTick = newGenRequestsThisTick;
 
         // 5. Refresh FULL + inBlockTickingRange readiness timers for all permitted chunks & count truly
-        //    newly generating chunks (non-blocking O(1) ChunkHolder status check; 0 on pre-generated corridors).
+        //    newly generating FULL-target chunks (dz in {-2, 0, +2}, ticketLevel <= 33; non-blocking O(1)
+        //    ChunkHolder status + generationRefCount check; 0 on pre-generated corridors).
         LongSet allPermitted = new LongOpenHashSet(state.tier1Chunks.size() + state.tier2StickyChunks.size());
         allPermitted.addAll(state.tier1Chunks);
         allPermitted.addAll(state.tier2StickyChunks.keySet());
@@ -542,7 +543,7 @@ public final class SplineChunkPreloader {
             if (chunkSource.getChunkNow(cx, cz) != null) {
                 knownGen.add(cl);
             }
-            for (int dz : new int[]{-8, -4, 0, 4, 8}) {
+            for (int dz : new int[]{-2, 0, 2}) {
                 long probeCl = ChunkPos.asLong(cx, cz + dz);
                 ChunkHolder holder = chunkSource.chunkMap.getVisibleChunkIfPresent(probeCl);
                 if (holder != null) {
@@ -551,14 +552,26 @@ public final class SplineChunkPreloader {
                     if ((persisted != null && persisted.isOrAfter(ChunkStatus.FULL))
                             || (latest != null && latest.isOrAfter(ChunkStatus.FULL))) {
                         knownGen.add(probeCl);
-                    } else if (!knownGen.contains(probeCl)) {
+                    } else if (!knownGen.contains(probeCl)
+                            && (holder.getGenerationRefCount() > 0 || latest != null)) {
                         pendingNewGenSet.add(probeCl);
                     }
                 }
             }
             updateChunkReadinessTimer(level, dim, cl, currentTick);
         }
+        int newGenRequestsThisTick = 0;
+        LongIterator ngIt = pendingNewGenSet.iterator();
+        while (ngIt.hasNext()) {
+            if (!state.prevPendingNewGenSet.contains(ngIt.nextLong())) {
+                newGenRequestsThisTick++;
+            }
+        }
+        state.prevPendingNewGenSet.clear();
+        state.prevPendingNewGenSet.addAll(pendingNewGenSet);
         int pendingNewGenChunks = pendingNewGenSet.size();
+        state.lastPendingNewGenChunks = pendingNewGenChunks;
+        state.lastNewGenRequestsThisTick = newGenRequestsThisTick;
 
         // 6. Measure continuous ready permitted distance d_ready from physical nose
         double measureLimit = Math.max(maxLookahead, Phase0aConfig.maxForwardLookaheadBlocks());
@@ -637,44 +650,6 @@ public final class SplineChunkPreloader {
         tier2EffectiveRefCounts.clear();
         knownGeneratedChunksByDim.clear();
         chunkReadySinceTicks.clear();
-    }
-
-    /**
-     * Non-blocking O(1) check whether submitting a Tier 2 ticket at {@code (cx, cz)} will trigger genuine
-     * world generation (either on center or its lateral {@code +/-8} chunk propagation halo).
-     * Returns {@code false} once chunks are already persisted or known generated in this session.
-     */
-    private static boolean isCorridorChunkUngenerated(
-            ServerChunkCache chunkSource,
-            LongOpenHashSet knownGen,
-            int cx,
-            int cz
-    ) {
-        for (int dz : new int[]{0, -8, 8}) {
-            long cl = ChunkPos.asLong(cx, cz + dz);
-            if (knownGen.contains(cl)) {
-                continue;
-            }
-            if (chunkSource.getChunkNow(cx, cz + dz) != null) {
-                knownGen.add(cl);
-                continue;
-            }
-            ChunkHolder holder = chunkSource.chunkMap.getVisibleChunkIfPresent(cl);
-            if (holder != null) {
-                ChunkStatus persisted = holder.getPersistedStatus();
-                ChunkStatus latest = holder.getLatestStatus();
-                if ((persisted != null && persisted.isOrAfter(ChunkStatus.FULL))
-                        || (latest != null && latest.isOrAfter(ChunkStatus.FULL))) {
-                    knownGen.add(cl);
-                    continue;
-                }
-                return true;
-            }
-            if (dz != 0) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static double computeEffectiveLookaheadBlocks(

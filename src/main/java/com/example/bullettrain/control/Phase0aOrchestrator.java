@@ -2276,11 +2276,23 @@ public final class Phase0aOrchestrator {
             AerodynamicsModel.AeroSnapshot ae = lastAeroSnapshots.get(id);
             CeeCircuitBridge.Phase4aEvaluation p4a = lastPhase4a.get(id);
             SplineChunkPreloader.PreloadSnapshot pl = lastPreloadSnapshots.get(id);
+            double posX = Double.NaN;
+            double posZ = Double.NaN;
+            if (consist != null && consist.leadCar().worldBox() != null) {
+                var bb = consist.leadCar().worldBox();
+                posX = 0.5 * (bb.minX() + bb.maxX());
+                posZ = 0.5 * (bb.minZ() + bb.maxZ());
+            }
+            TrackCursor c = cursors.get(id);
+            double dirX = c != null ? c.travelDirCopy().x : 0.0;
             sb.append(String.format(
                     Locale.ROOT,
-                    "\n  [%s:%dcar] v=%.2fb/s prof=%s",
+                    "\n  [%s:%dcar] pos=(%.1f,%.1f) dirX=%+.1f v=%.2fb/s prof=%s",
                     shortId(id),
                     consist != null ? consist.carCount() : 1,
+                    posX,
+                    posZ,
+                    dirX,
                     physicsBridge.getLastMeasuredSpeedBps(id),
                     consistSoundProfiles.getOrDefault(id, Phase2Config.defaultSoundProfile())
             ));
