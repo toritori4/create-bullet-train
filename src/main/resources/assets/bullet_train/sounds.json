@@ -1,0 +1,65 @@
+{
+  "vvvf.async": {
+    "sounds": [
+      {
+        "name": "bullet_train:vvvf/vvvf_async",
+        "attenuation_distance": 56,
+        "stream": false
+      }
+    ]
+  },
+  "vvvf.sync": {
+    "sounds": [
+      {
+        "name": "bullet_train:vvvf/vvvf_sync",
+        "attenuation_distance": 56,
+        "stream": false
+      }
+    ]
+  },
+  "vvvf.onepulse": {
+    "sounds": [
+      {
+        "name": "bullet_train:vvvf/vvvf_onepulse",
+        "attenuation_distance": 56,
+        "stream": false
+      }
+    ]
+  },
+  "vvvf.gear_low": {
+    "sounds": [
+      {
+        "name": "bullet_train:vvvf/gear_low",
+        "attenuation_distance": 56,
+        "stream": false
+      }
+    ]
+  },
+  "vvvf.gear_high": {
+    "sounds": [
+      {
+        "name": "bullet_train:vvvf/gear_high",
+        "attenuation_distance": 56,
+        "stream": false
+      }
+    ]
+  },
+  "vvvf.blower_aero": {
+    "sounds": [
+      {
+        "name": "bullet_train:vvvf/blower_aero",
+        "attenuation_distance": 64,
+        "stream": false
+      }
+    ]
+  },
+  "vvvf.tunnel_rumble": {
+    "sounds": [
+      {
+        "name": "bullet_train:vvvf/tunnel_rumble",
+        "attenuation_distance": 64,
+        "stream": false
+      }
+    ]
+  }
+}

@@ -27,8 +27,8 @@ public final class Phase1Config {
             .define("enabled", true);
 
     public static final ModConfigSpec.DoubleValue MECHANICAL_POWER_SCALE = BUILDER
-            .comment("Real-scale power calibration factor for multi-car EMUs (default 7.5: ~600 kW cruise / ~1.0 MW accel peak for a 6-car consist at 75 b/s).")
-            .defineInRange("mechanical_power_scale", 7.5, 0.01, 1000.0);
+            .comment("Real-scale power calibration factor for multi-car EMUs (default 5.5 calibrated in Stage 2A: ~832 kW cruise at 80.0 b/s for 6-car 236 t EMU, safely below 1.10 MW / 1.23 MW oil-transformer limit).")
+            .defineInRange("mechanical_power_scale", 5.5, 0.01, 1000.0);
 
     public static final ModConfigSpec.DoubleValue MAX_TRACTION_POWER_W = BUILDER
             .comment("Maximum total electrical traction power drawn by a consist in Watts (default 1.10 MW; safety margin below 1.23 MW oil-immersed transformer dissipation).")
@@ -84,16 +84,16 @@ public final class Phase1Config {
             .defineInRange("dynamic_lookahead_min_blocks", 128.0, 48.0, 640.0);
 
     public static final ModConfigSpec.DoubleValue DYNAMIC_LOOKAHEAD_MAX_BLOCKS = BUILDER
-            .comment("Maximum forward lookahead distance (blocks) at cruise speed (default 640.0 b).")
-            .defineInRange("dynamic_lookahead_max_blocks", 640.0, 128.0, 2048.0);
+            .comment("Maximum forward lookahead distance (blocks) at cruise speed (default 608.0 b = 38 chunks; maintains > 42 b margin above 80 b/s stopping distance while trimming multi-consist chunk footprint).")
+            .defineInRange("dynamic_lookahead_max_blocks", 608.0, 128.0, 2048.0);
 
     public static final ModConfigSpec.IntValue TRAILING_RELEASE_MIN_TICKS = BUILDER
-            .comment("Minimum grace ticks before releasing a cleared trailing Tier 2 chunk while moving (default 20 ticks = 1.0 s).")
-            .defineInRange("trailing_release_min_ticks", 20, 1, 600);
+            .comment("Minimum grace ticks before releasing a cleared trailing Tier 2 chunk while moving (default 10 ticks = 0.5 s).")
+            .defineInRange("trailing_release_min_ticks", 10, 1, 600);
 
     public static final ModConfigSpec.DoubleValue TRAILING_RELEASE_MIN_DISTANCE_BLOCKS = BUILDER
-            .comment("Minimum horizontal clearance behind the consist (blocks) before releasing a trailing Tier 2 chunk while moving (default 48.0 b = 3 chunks).")
-            .defineInRange("trailing_release_min_distance_blocks", 48.0, 16.0, 256.0);
+            .comment("Minimum horizontal clearance behind the consist (blocks) before releasing a trailing Tier 2 chunk while moving (default 32.0 b = 2 chunks).")
+            .defineInRange("trailing_release_min_distance_blocks", 32.0, 16.0, 256.0);
 
     // -------------------------------------------------------------------------
     // Stage 1B: Continuous cant, roll-rate limit, turnouts, tilting bogeys & hunting

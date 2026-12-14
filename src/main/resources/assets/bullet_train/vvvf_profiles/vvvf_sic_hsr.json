@@ -1,0 +1,16 @@
+{
+  "id": "vvvf_sic_hsr",
+  "display_name": "SiC-MOSFET HSR (N700S/E8 Style)",
+  "async_max_speed_bps": 14.0,
+  "sync_max_speed_bps": 34.0,
+  "async_base_pitch": 1.10,
+  "async_slope": 0.025,
+  "stepped_scale": false,
+  "sync_base_pitch": 0.72,
+  "sync_slope": 0.036,
+  "one_pulse_base_pitch": 0.65,
+  "one_pulse_slope": 0.0155,
+  "inverter_gain": 0.72,
+  "gear_gain": 0.65,
+  "aero_threshold_bps": 55.0
+}

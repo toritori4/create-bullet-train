@@ -3,6 +3,7 @@ package com.example.bullettrain.bridge.cee;
 import com.example.bullettrain.CreateBulletTrain;
 import com.example.bullettrain.config.Phase0bConfig;
 import com.example.bullettrain.config.Phase1Config;
+import com.example.bullettrain.config.Phase2Config;
 import com.example.bullettrain.control.TrainConsistSnapshot;
 import com.example.bullettrain.rollingstock.HvBusCoupler;
 import com.example.bullettrain.track.ModTrackMaterials;
@@ -1212,15 +1213,23 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             if (refMagV < Phase0bConfig.minOperatingVoltageV()) {
                 refMagV = Phase0bConfig.nominalBusVoltageV();
             }
-            double maxV = Phase0bConfig.maxOperatingVoltageV();
-            if (refMagV >= maxV) {
+            // Hardware voltage-clamped Norton source: guarantees open-circuit Norton voltage
+            // (|I_n| * rSrcEff) NEVER exceeds vClampCap (< 20,000 V catenary limit) even on unloaded high-Z feeders.
+            double vClampCap = Math.min(
+                    Phase0bConfig.maxOperatingVoltageV() - 250.0,
+                    Phase2Config.regenFadeCutoffVoltageV()
+            );
+            if (refMagV >= vClampCap) {
                 effectiveRegenW = 0.0;
                 regenCurrentA = 0.0;
             } else {
                 double polaritySign = regenReferenceVoltageSignedV < -1.0 ? -1.0 : 1.0;
                 double rawI = effectiveRegenW / Math.max(1.0, refMagV);
-                double compensatedI = rawI + (refMagV / rSrc);
-                double clampedMagI = Math.min(Phase0bConfig.regenMaxCurrentA(), compensatedI);
+                double rSrcEff = Math.min(rSrc, Math.max(20.0, (vClampCap - refMagV) / Math.max(rawI, 1.0e-3)));
+                double compensatedI = rawI + (refMagV / rSrcEff);
+                double maxVocCurrent = vClampCap / rSrcEff;
+                double clampedMagI = Math.min(Math.min(Phase0bConfig.regenMaxCurrentA(), maxVocCurrent), compensatedI);
+                rSrc = rSrcEff;
                 regenCurrentA = polaritySign * clampedMagI;
             }
         }

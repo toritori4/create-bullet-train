@@ -1,0 +1,16 @@
+{
+  "id": "vvvf_gto_tilting",
+  "display_name": "GTO Thyristor Tilting Express (Stepped Scale)",
+  "async_max_speed_bps": 16.0,
+  "sync_max_speed_bps": 36.0,
+  "async_base_pitch": 0.62,
+  "async_slope": 0.055,
+  "stepped_scale": true,
+  "sync_base_pitch": 0.68,
+  "sync_slope": 0.038,
+  "one_pulse_base_pitch": 0.60,
+  "one_pulse_slope": 0.0165,
+  "inverter_gain": 0.85,
+  "gear_gain": 0.70,
+  "aero_threshold_bps": 55.0
+}

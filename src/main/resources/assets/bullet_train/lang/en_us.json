@@ -8,6 +8,7 @@
   "block.bullet_train.train_computer": "Train Computer (ATC/ATO)",
   "block.bullet_train.compact_ups": "Compact Backup UPS",
   "block.bullet_train.transponder": "ATC/ATO Track Transponder",
+  "block.bullet_train.regen_absorber": "Regenerative Energy Absorber (CEE)",
   "gui.bullet_train.cant_config.title": "High-Speed Track Cant Configuration",
   "gui.bullet_train.cant_config.cant_angle": "Cant Angle:",
   "gui.bullet_train.cant_config.cant_angle.title": "Cant Angle (deg)",

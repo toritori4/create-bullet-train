@@ -1,6 +1,7 @@
 package com.example.bullettrain.registry;
 
 import com.example.bullettrain.CreateBulletTrain;
+import com.example.bullettrain.bridge.cee.RegenAbsorberBlock;
 import com.example.bullettrain.rollingstock.BogeyPantographBlock;
 import com.example.bullettrain.rollingstock.BogeyTier;
 import com.example.bullettrain.rollingstock.BulletTrainBogeyBlock;
@@ -93,6 +94,14 @@ public final class ModBlocks {
             () -> new TransponderBlock(BlockBehaviour.Properties.of()
                     .mapColor(MapColor.COLOR_YELLOW)
                     .strength(1.5f, 5.0f)
+                    .sound(SoundType.METAL))
+    );
+
+    public static final DeferredBlock<RegenAbsorberBlock> REGEN_ABSORBER = BLOCKS.register(
+            "regen_absorber",
+            () -> new RegenAbsorberBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.COLOR_ORANGE)
+                    .strength(2.5f, 8.0f)
                     .sound(SoundType.METAL))
     );
 

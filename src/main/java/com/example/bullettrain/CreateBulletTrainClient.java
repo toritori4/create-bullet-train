@@ -1,6 +1,8 @@
 package com.example.bullettrain;
 
 import com.example.bullettrain.client.ClientTrackInteractionHandler;
+import com.example.bullettrain.client.sound.ClientVvvfSoundManager;
+import com.example.bullettrain.client.sound.VvvfSoundProfile;
 import com.example.bullettrain.client.visual.BogeyPantographRenderer;
 import com.example.bullettrain.client.visual.BogeyPantographVisual;
 import com.example.bullettrain.client.visual.HighSpeedTrackRenderer;
@@ -15,6 +17,7 @@ import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
 import net.neoforged.neoforge.client.gui.ConfigurationScreen;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 
@@ -32,6 +35,7 @@ public class CreateBulletTrainClient {
         container.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
         modEventBus.addListener(this::onClientSetup);
         modEventBus.addListener(this::onRegisterRenderers);
+        modEventBus.addListener(this::onRegisterReloadListeners);
     }
 
     private void onClientSetup(FMLClientSetupEvent event) {
@@ -48,8 +52,13 @@ public class CreateBulletTrainClient {
 
             ClientTrackUiHook.registerOpener(ClientTrackInteractionHandler::openCantConfig);
             ClientTrackInteractionHandler.register();
-            CreateBulletTrain.LOGGER.info("[Phase1B] Registered Flywheel track/pantograph visuals and CantConfigScreen handler");
+            ClientVvvfSoundManager.register();
+            CreateBulletTrain.LOGGER.info("[Phase2B] Registered Flywheel visuals, CantConfigScreen, and 4-layer VVVF client sound manager");
         });
+    }
+
+    private void onRegisterReloadListeners(RegisterClientReloadListenersEvent event) {
+        event.registerReloadListener(new VvvfSoundProfile.ReloadListener());
     }
 
     private void onRegisterRenderers(EntityRenderersEvent.RegisterRenderers event) {

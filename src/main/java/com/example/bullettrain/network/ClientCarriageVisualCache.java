@@ -31,6 +31,12 @@ public final class ClientCarriageVisualCache {
         public float huntingPhaseRad;
         public float huntingAmplitudeRad;
         public float vvvfNotch;
+        public float tractionRatio;
+        public float regenRatio;
+        public boolean inTunnel;
+        public float tunnelPressureNorm;
+        public String soundProfile = "vvvf_sic_hsr";
+        public int vvvfRecordRunNo;
         public long lastUpdateTick;
         public boolean initialized;
 
@@ -90,7 +96,17 @@ public final class ClientCarriageVisualCache {
         state.huntingAmplitudeRad = payload.huntingActive() ? Math.min(0.035f, Math.max(0.008f, (payload.speedBps() - 55.0f) * 0.004f)) : 0.0f;
         state.huntingPhaseRad += payload.huntingActive() ? 1.4f : 0.0f;
         state.vvvfNotch = payload.vvvfNotch();
+        state.tractionRatio = payload.tractionRatio();
+        state.regenRatio = payload.regenRatio();
+        state.inTunnel = payload.inTunnel();
+        state.tunnelPressureNorm = payload.tunnelPressureNorm();
+        state.soundProfile = payload.soundProfile() != null ? payload.soundProfile() : "vvvf_sic_hsr";
+        state.vvvfRecordRunNo = payload.vvvfRecordRunNo();
         state.lastUpdateTick = payload.serverTick();
+    }
+
+    public static Map<UUID, CarriageVisualState> allEntries() {
+        return BY_SUBLEVEL;
     }
 
     @Nullable

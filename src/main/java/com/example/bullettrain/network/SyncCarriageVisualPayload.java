@@ -8,11 +8,12 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 
 /**
- * Server -&gt; Client differential carriage visual sync payload (Spec v1.2 §2.1, §3.2, §4.2).
+ * Server -&gt; Client differential carriage visual &amp; VVVF audio sync payload (Spec v1.2 §2.1, §3.2, §4.2, §4.7).
  *
  * <p>Synchronizes purely visual roll angles ({@code cantRad}, {@code tiltRad}), inner-rail pivot lift,
- * pantograph state, HV energization, hunting oscillation flag, and Phase 2 VVVF audio linkage placeholder
- * ({@code vvvfNotch}) without ever mutating {@code BlockState} during motion.
+ * pantograph state, HV energization, hunting oscillation flag, and Stage 2B 4-layer VVVF client audio
+ * parameters ({@code tractionRatio}, {@code regenRatio}, {@code inTunnel}, {@code tunnelPressureNorm},
+ * {@code soundProfile}, {@code vvvfRecordRunNo}) with ZERO server audio overhead and ZERO {@code BlockState} writes.
  */
 public record SyncCarriageVisualPayload(
         UUID subLevelId,
@@ -26,7 +27,13 @@ public record SyncCarriageVisualPayload(
         boolean pantoRaised,
         boolean hvEnergized,
         boolean huntingActive,
-        float vvvfNotch
+        float vvvfNotch,
+        float tractionRatio,
+        float regenRatio,
+        boolean inTunnel,
+        float tunnelPressureNorm,
+        String soundProfile,
+        int vvvfRecordRunNo
 ) implements CustomPacketPayload {
 
     public static final Type<SyncCarriageVisualPayload> TYPE = new Type<>(
@@ -54,6 +61,12 @@ public record SyncCarriageVisualPayload(
         buf.writeBoolean(payload.hvEnergized);
         buf.writeBoolean(payload.huntingActive);
         buf.writeFloat(payload.vvvfNotch);
+        buf.writeFloat(payload.tractionRatio);
+        buf.writeFloat(payload.regenRatio);
+        buf.writeBoolean(payload.inTunnel);
+        buf.writeFloat(payload.tunnelPressureNorm);
+        buf.writeUtf(payload.soundProfile != null ? payload.soundProfile : "vvvf_sic_hsr", 64);
+        buf.writeVarInt(payload.vvvfRecordRunNo);
     }
 
     private static SyncCarriageVisualPayload decode(RegistryFriendlyByteBuf buf) {
@@ -69,7 +82,13 @@ public record SyncCarriageVisualPayload(
                 buf.readBoolean(),
                 buf.readBoolean(),
                 buf.readBoolean(),
-                buf.readFloat()
+                buf.readFloat(),
+                buf.readFloat(),
+                buf.readFloat(),
+                buf.readBoolean(),
+                buf.readFloat(),
+                buf.readUtf(64),
+                buf.readVarInt()
         );
     }
 }

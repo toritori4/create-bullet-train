@@ -57,6 +57,11 @@ public final class ModItems {
             () -> new TrackTargetingBlockItem(ModBlocks.TRANSPONDER.get(), new Item.Properties(), TransponderEdgePoint.TYPE)
     );
 
+    public static final DeferredItem<BlockItem> REGEN_ABSORBER = ITEMS.registerSimpleBlockItem(
+            "regen_absorber",
+            ModBlocks.REGEN_ABSORBER
+    );
+
     private ModItems() {
     }
 

@@ -8,6 +8,7 @@
   "block.bullet_train.train_computer": "トレインコンピュータ（ATC/ATO）",
   "block.bullet_train.compact_ups": "小型バックアップ電源（UPS）",
   "block.bullet_train.transponder": "ATC/ATO 地上子",
+  "block.bullet_train.regen_absorber": "回生吸収装置（CEE 変電所保護）",
   "gui.bullet_train.cant_config.title": "高速軌道カント設定",
   "gui.bullet_train.cant_config.cant_angle": "カント角:",
   "gui.bullet_train.cant_config.cant_angle.title": "カント角（度）",

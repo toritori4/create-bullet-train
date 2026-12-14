@@ -2,6 +2,7 @@ package com.example.bullettrain.control;
 
 import com.example.bullettrain.config.Phase0aConfig;
 import com.example.bullettrain.config.Phase1Config;
+import com.example.bullettrain.config.Phase2Config;
 import com.simibubi.create.content.trains.graph.TrackGraph;
 import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
 import dev.ryanhcode.sable.sublevel.system.ticket.PhysicsChunkTicketManager;
@@ -87,8 +88,46 @@ public final class SplineChunkPreloader {
             boolean budgetCapped,
             boolean allCarsTier1Covered,
             int stickyPermitRevokedCount,
-            double effectiveLookaheadBlocks
+            double effectiveLookaheadBlocks,
+            int pendingNewGenChunks,
+            int newGenRequestsThisTick
     ) {
+        public PreloadSnapshot(
+                double dReady,
+                double permitEndS,
+                int effectiveLoadedChunks,
+                int baselineLoadedChunks,
+                int hsrAddedChunks,
+                int tier1EffectiveChunks,
+                int tier2EffectiveChunks,
+                int tier1ChunkCount,
+                int tier2ChunkCount,
+                boolean permitFrozen,
+                boolean budgetCapped,
+                boolean allCarsTier1Covered,
+                int stickyPermitRevokedCount,
+                double effectiveLookaheadBlocks
+        ) {
+            this(
+                    dReady,
+                    permitEndS,
+                    effectiveLoadedChunks,
+                    baselineLoadedChunks,
+                    hsrAddedChunks,
+                    tier1EffectiveChunks,
+                    tier2EffectiveChunks,
+                    tier1ChunkCount,
+                    tier2ChunkCount,
+                    permitFrozen,
+                    budgetCapped,
+                    allCarsTier1Covered,
+                    stickyPermitRevokedCount,
+                    effectiveLookaheadBlocks,
+                    0,
+                    0
+            );
+        }
+
         public PreloadSnapshot(
                 double dReady,
                 double permitEndS,
@@ -116,7 +155,9 @@ public final class SplineChunkPreloader {
                     budgetCapped,
                     true,
                     0,
-                    Phase0aConfig.maxForwardLookaheadBlocks()
+                    Phase0aConfig.maxForwardLookaheadBlocks(),
+                    0,
+                    0
             );
         }
     }
@@ -132,6 +173,8 @@ public final class SplineChunkPreloader {
         double lastPermitEndS = Double.NaN;
         double lastDReady = 0.0;
         boolean lastBudgetCapped;
+        int stoppedContinuousTicks;
+        int lastNewGenRequestsThisTick;
 
         TrainPreloadState(UUID trainId, ResourceKey<Level> dimension) {
             this.trainId = trainId;
@@ -149,6 +192,7 @@ public final class SplineChunkPreloader {
     private final Map<ResourceKey<Level>, Long2LongOpenHashMap> chunkReadySinceTicks = new HashMap<>();
 
     private int globalBudgetCap = -1;
+    private boolean manualBudgetOverride;
 
     public SplineChunkPreloader() {
         // Defer reading Phase0aConfig until config is loaded (syncDefaultBudgetIfUnset on first tick).
@@ -160,8 +204,24 @@ public final class SplineChunkPreloader {
         }
     }
 
+    /**
+     * Automatically adjusts global budget cap for 3+ simultaneous consists (Stage 2B 2B-T4 budget)
+     * unless an operator explicitly pinned a custom budget via {@link #setGlobalBudgetCap(int)}.
+     */
+    public void syncMultiConsistBudget(int activeConsistCount) {
+        if (manualBudgetOverride) {
+            return;
+        }
+        if (activeConsistCount >= 3) {
+            this.globalBudgetCap = Math.max(Phase0aConfig.defaultGlobalBudgetCap(), Phase2Config.multiConsistBudgetCap());
+        } else {
+            this.globalBudgetCap = Phase0aConfig.defaultGlobalBudgetCap();
+        }
+    }
+
     public void setGlobalBudgetCap(int maxEffectiveChunks) {
         this.globalBudgetCap = Math.max(1, maxEffectiveChunks);
+        this.manualBudgetOverride = true;
     }
 
     public int getGlobalBudgetCap() {
@@ -376,12 +436,31 @@ public final class SplineChunkPreloader {
         }
         boolean allCarsTier1Covered = verifyExactCarOccupancyCovered(effectiveBoxes, state.tier1Chunks);
 
-        // 2. Collect ordered forward chunks along the TrackGraph corridor using speed-scaled dynamic lookahead
-        double maxLookahead = computeEffectiveLookaheadBlocks(optimizeChunks, speedBps, launchSpeedHintBps);
+        // 2. Collect ordered forward chunks along the TrackGraph corridor using speed-scaled dynamic lookahead.
+        //    Stage 2B standstill compression: once completely stopped for >= standstillCompressDelayTicks (and no
+        //    launch hint is armed), compress forward Tier 2 lookahead to standstillLookaheadBlocks (48 b) so parked
+        //    consists do not consume moving-corridor chunk budget while keeping 100% Tier 1 car coverage intact.
+        if (isStopped && launchSpeedHintBps <= 0.1) {
+            state.stoppedContinuousTicks++;
+        } else {
+            state.stoppedContinuousTicks = 0;
+        }
+        boolean standstillCompressed = optimizeChunks
+                && isStopped
+                && !state.permitFrozen
+                && launchSpeedHintBps <= 0.1
+                && state.stoppedContinuousTicks >= Phase2Config.standstillCompressDelayTicks();
+        double maxLookahead = standstillCompressed
+                ? Phase2Config.standstillLookaheadBlocks()
+                : computeEffectiveLookaheadBlocks(optimizeChunks, speedBps, launchSpeedHintBps);
         List<Long> orderedForwardChunks = collectForwardCorridorChunks(cursor, maxLookahead);
         LongSet forwardSet = new LongOpenHashSet(orderedForwardChunks);
 
-        // 3. Sticky Permit preservation & trailing release (ONLY for chunks strictly cleared behind consist tail)
+        // 3. Sticky Permit preservation & trailing/standstill-excess release:
+        //    - While moving: ONLY release chunks strictly cleared behind consist tail after grace period.
+        //    - While stopped & standstill-compressed (zero kinetic energy, !permitFrozen): release excess
+        //      Tier 2 chunks beyond standstillLookaheadBlocks; NEVER touch Tier 1 (100% car coverage) and
+        //      NEVER revoke permits while moving or permitFrozen (stickyPermitRevokedCount == 0).
         int trailingDelay = optimizeChunks
                 ? Phase1Config.trailingReleaseMinTicks()
                 : Phase0aConfig.permitTrailingReleaseDelayTicks();
@@ -393,13 +472,16 @@ public final class SplineChunkPreloader {
             long chunkLong = entry.getLongKey();
             if (forwardSet.contains(chunkLong) || state.tier1Chunks.contains(chunkLong)) {
                 entry.setValue(currentTick);
-            } else if (!isStopped && !state.permitFrozen) {
-                // Chunk is strictly behind consist tail and consist is moving: release only after grace period & clearance
-                long lastRelevant = entry.getLongValue();
-                if (currentTick - lastRelevant >= trailingDelay) {
-                    if (trailingMinDist <= 0.0 || isChunkClearBehindConsist(chunkLong, effectiveBoxes, trailingMinDist)) {
-                        toRelease.add(chunkLong);
+            } else if (!state.permitFrozen) {
+                if (!isStopped) {
+                    long lastRelevant = entry.getLongValue();
+                    if (currentTick - lastRelevant >= trailingDelay) {
+                        if (trailingMinDist <= 0.0 || isChunkClearBehindConsist(chunkLong, effectiveBoxes, trailingMinDist)) {
+                            toRelease.add(chunkLong);
+                        }
                     }
+                } else if (standstillCompressed) {
+                    toRelease.add(chunkLong);
                 }
             }
         }
@@ -409,7 +491,10 @@ public final class SplineChunkPreloader {
         }
 
         // 4. Extend NEW forward Tier 2 permits ONLY when not frozen and not derailed, respecting globalBudgetCap
+        //    and Stage 2B per-consist ungenerated chunk request throttle (default 2 new-gen requests/tick).
         boolean budgetCapped = false;
+        int newGenRequestsThisTick = 0;
+        int maxNewGenPerTick = Phase2Config.maxNewGenRequestsPerTick();
         if (!state.permitFrozen && !cursor.isDerailed()) {
             for (long chunkLong : orderedForwardChunks) {
                 if (state.tier1Chunks.contains(chunkLong) || state.tier2StickyChunks.containsKey(chunkLong)) {
@@ -417,10 +502,18 @@ public final class SplineChunkPreloader {
                 }
                 int cx = ChunkPos.getX(chunkLong);
                 int cz = ChunkPos.getZ(chunkLong);
+                boolean needsGen = chunkSource.getChunkNow(cx, cz) == null;
+                if (needsGen && newGenRequestsThisTick >= maxNewGenPerTick) {
+                    // Throttle ungenerated chunk submission rate without marking budget exhaustion
+                    break;
+                }
                 int additional = countAdditionalEffectiveChunks(dim, cx, cz, TIER_2_TICKET_DISTANCE);
                 if (getEffectiveLoadedChunks() + additional <= this.globalBudgetCap) {
                     state.tier2StickyChunks.put(chunkLong, currentTick);
                     addRegionTicketAndAccount(chunkSource, dim, trainId, TIER_2_PERMIT, TIER_2_TICKET_DISTANCE, chunkLong);
+                    if (needsGen) {
+                        newGenRequestsThisTick++;
+                    }
                 } else {
                     // Sticky Permit invariant: stop extending ONLY; NEVER revoke existing permits!
                     budgetCapped = true;
@@ -429,14 +522,20 @@ public final class SplineChunkPreloader {
             }
         }
         state.lastBudgetCapped = budgetCapped;
+        state.lastNewGenRequestsThisTick = newGenRequestsThisTick;
 
-        // 5. Refresh FULL + inBlockTickingRange readiness timers for all permitted chunks
+        // 5. Refresh FULL + inBlockTickingRange readiness timers for all permitted chunks & count pending new-gen
         LongSet allPermitted = new LongOpenHashSet(state.tier1Chunks.size() + state.tier2StickyChunks.size());
         allPermitted.addAll(state.tier1Chunks);
         allPermitted.addAll(state.tier2StickyChunks.keySet());
+        int pendingNewGenChunks = 0;
         LongIterator permIt = allPermitted.iterator();
         while (permIt.hasNext()) {
-            updateChunkReadinessTimer(level, dim, permIt.nextLong(), currentTick);
+            long cl = permIt.nextLong();
+            if (chunkSource.getChunkNow(ChunkPos.getX(cl), ChunkPos.getZ(cl)) == null) {
+                pendingNewGenChunks++;
+            }
+            updateChunkReadinessTimer(level, dim, cl, currentTick);
         }
 
         // 6. Measure continuous ready permitted distance d_ready from physical nose
@@ -476,7 +575,9 @@ public final class SplineChunkPreloader {
                 state.lastBudgetCapped,
                 allCarsTier1Covered,
                 0, // Sticky Permits are structurally never revoked due to budget cap or freeze
-                maxLookahead
+                maxLookahead,
+                pendingNewGenChunks,
+                newGenRequestsThisTick
         );
     }
 

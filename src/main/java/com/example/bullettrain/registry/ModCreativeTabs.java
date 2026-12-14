@@ -30,6 +30,7 @@ public final class ModCreativeTabs {
                         output.accept(ModItems.TRAIN_COMPUTER.get());
                         output.accept(ModItems.COMPACT_UPS.get());
                         output.accept(ModItems.TRANSPONDER.get());
+                        output.accept(ModItems.REGEN_ABSORBER.get());
                     })
                     .build()
     );

@@ -5,6 +5,7 @@ import com.example.bullettrain.bridge.cee.CatenaryTapStrategy;
 import com.example.bullettrain.bridge.cee.CeeCircuitBridge;
 import com.example.bullettrain.bridge.cee.FeederTopologyIndex;
 import com.example.bullettrain.bridge.cee.NeoForgeCeeCircuitBridge;
+import com.example.bullettrain.bridge.cee.RegenAbsorberDevice;
 import com.example.bullettrain.bridge.loconautics.TrainPhysicsBridge;
 import com.example.bullettrain.config.Phase0aConfig;
 import com.example.bullettrain.config.Phase0bConfig;
@@ -15,6 +16,7 @@ import com.example.bullettrain.debug.Phase0bTelemetryLogger;
 import com.example.bullettrain.debug.Phase1aTelemetryLogger;
 import com.example.bullettrain.debug.Phase1bTelemetryLogger;
 import com.example.bullettrain.debug.Phase2aTelemetryLogger;
+import com.example.bullettrain.debug.Phase2bTelemetryLogger;
 import com.example.bullettrain.network.ModNetworking;
 import com.example.bullettrain.network.SyncCarriageVisualPayload;
 import com.example.bullettrain.registry.ModBlocks;
@@ -84,10 +86,13 @@ public final class Phase0aOrchestrator {
     private final Phase1aTelemetryLogger phase1aTelemetryLogger;
     private final Phase1bTelemetryLogger phase1bTelemetryLogger;
     private final Phase2aTelemetryLogger phase2aTelemetryLogger;
+    private final Phase2bTelemetryLogger phase2bTelemetryLogger;
     private final TiltingBogieController tiltingController;
     private final TrainComputerMonitor computerMonitor;
     private final AtcController atcController;
     private final AtoController atoController;
+    private final BlendedBrakeController blendedBrakeController;
+    private final AerodynamicsModel aerodynamicsModel;
     private final CeeCircuitBridge ceeBridge;
     private final TrainPhysicsBridge physicsBridge;
 
@@ -104,13 +109,18 @@ public final class Phase0aOrchestrator {
     private final Map<UUID, TrainComputerMonitor.ComputerSnapshot> lastComputerSnapshots = new HashMap<>();
     private final Map<UUID, AtcController.AtcSnapshot> lastAtcSnapshots = new HashMap<>();
     private final Map<UUID, AtoController.AtoCommand> lastAtoCommands = new HashMap<>();
+    private final Map<UUID, BlendedBrakeController.BlendedBrakeSnapshot> lastBlendedBrakes = new HashMap<>();
+    private final Map<UUID, AerodynamicsModel.AeroSnapshot> lastAeroSnapshots = new HashMap<>();
     private final Map<UUID, SyncCarriageVisualPayload> lastSentCarVisuals = new HashMap<>();
     @Nullable
     private UUID selectedCommandConsistId;
 
-    // Phase 0B / 1A per-consist test bench states
+    // Phase 0B / 1A / 2B per-consist test bench states
     private final Map<UUID, Double> benchLoadTargetsBps = new HashMap<>();
     private final Map<UUID, Double> regenInjectTargetsW = new HashMap<>();
+    private final Map<UUID, Double> serviceBrakeDemands = new HashMap<>();
+    private final Map<UUID, String> consistSoundProfiles = new HashMap<>();
+    private volatile int vvvfClientRecordRunNo = 0;
     private final Map<UUID, Double> lastValidSignedVoltageV = new HashMap<>();
     private final Map<UUID, Double> lastTotalMass = new HashMap<>();
     private final Map<UUID, Double> launchHintSpeedsBps = new HashMap<>();
@@ -129,10 +139,13 @@ public final class Phase0aOrchestrator {
         this.phase1aTelemetryLogger = new Phase1aTelemetryLogger();
         this.phase1bTelemetryLogger = new Phase1bTelemetryLogger();
         this.phase2aTelemetryLogger = new Phase2aTelemetryLogger();
+        this.phase2bTelemetryLogger = new Phase2bTelemetryLogger();
         this.tiltingController = new TiltingBogieController();
         this.computerMonitor = new TrainComputerMonitor();
         this.atcController = new AtcController();
         this.atoController = new AtoController();
+        this.blendedBrakeController = new BlendedBrakeController();
+        this.aerodynamicsModel = new AerodynamicsModel();
         this.ceeBridge = new NeoForgeCeeCircuitBridge();
         this.physicsBridge = new TrainPhysicsBridge(
                 this.envelopeController,
@@ -140,7 +153,8 @@ public final class Phase0aOrchestrator {
                 this.phase0bTelemetryLogger,
                 this.phase1aTelemetryLogger,
                 this.phase1bTelemetryLogger,
-                this.phase2aTelemetryLogger
+                this.phase2aTelemetryLogger,
+                this.phase2bTelemetryLogger
         );
     }
 
@@ -202,6 +216,18 @@ public final class Phase0aOrchestrator {
         return phase2aTelemetryLogger;
     }
 
+    public Phase2bTelemetryLogger phase2bTelemetryLogger() {
+        return phase2bTelemetryLogger;
+    }
+
+    public BlendedBrakeController blendedBrakeController() {
+        return blendedBrakeController;
+    }
+
+    public AerodynamicsModel aerodynamicsModel() {
+        return aerodynamicsModel;
+    }
+
     public TrainComputerMonitor computerMonitor() {
         return computerMonitor;
     }
@@ -231,7 +257,8 @@ public final class Phase0aOrchestrator {
                 || phase0bTelemetryLogger.isRecording()
                 || phase1aTelemetryLogger.isRecording()
                 || phase1bTelemetryLogger.isRecording()
-                || phase2aTelemetryLogger.isRecording();
+                || phase2aTelemetryLogger.isRecording()
+                || phase2bTelemetryLogger.isRecording();
     }
 
     // -------------------------------------------------------------------------
@@ -246,19 +273,20 @@ public final class Phase0aOrchestrator {
         long obsTick = server.getTickCount();
         long targetTick = obsTick + 1L;
         this.lastServerTickMs = readLastCompletedTickMs(server);
-        preloader.syncDefaultBudgetIfUnset();
 
         ServerSubLevelContainer container = SubLevelContainer.getContainer(level);
         ResourceKey<Level> dim = level.dimension();
 
         List<TrainConsistSnapshot> consists = TrainConsistSnapshot.discoverConsists(level, container, preferredTravelDirs);
+        preloader.syncMultiConsistBudget(consists.size());
+
         Set<UUID> liveConsistsInThisLevel = new HashSet<>();
         for (TrainConsistSnapshot consist : consists) {
             UUID consistId = consist.consistId();
             liveConsistsInThisLevel.add(consistId);
             consistDimensions.put(consistId, dim);
             lastConsists.put(consistId, consist);
-            tickConsist(level, consist, obsTick, targetTick);
+            tickConsist(level, consist, consists.size(), obsTick, targetTick);
         }
 
         // Prune consists in this dimension that no longer exist (removed or merged into another consistId)
@@ -292,8 +320,12 @@ public final class Phase0aOrchestrator {
                 lastComputerSnapshots.remove(id);
                 lastAtcSnapshots.remove(id);
                 lastAtoCommands.remove(id);
+                lastBlendedBrakes.remove(id);
+                lastAeroSnapshots.remove(id);
                 benchLoadTargetsBps.remove(id);
                 regenInjectTargetsW.remove(id);
+                serviceBrakeDemands.remove(id);
+                consistSoundProfiles.remove(id);
                 lastValidSignedVoltageV.remove(id);
                 lastTotalMass.remove(id);
                 launchHintSpeedsBps.remove(id);
@@ -302,6 +334,8 @@ public final class Phase0aOrchestrator {
                 computerMonitor.removeTrain(id);
                 atcController.removeTrain(id);
                 atoController.removeTrain(id);
+                blendedBrakeController.removeTrain(id);
+                aerodynamicsModel.removeTrain(id);
                 physicsBridge.removeTrain(id);
                 ceeBridge.removeTrain(id);
             }
@@ -311,6 +345,7 @@ public final class Phase0aOrchestrator {
     private void tickConsist(
             ServerLevel level,
             TrainConsistSnapshot consist,
+            int activeConsistCount,
             long obsTick,
             long targetTick
     ) {
@@ -429,6 +464,14 @@ public final class Phase0aOrchestrator {
         lastAtoCommands.put(consistId, ato);
 
         // =====================================================================
+        // Step 2D (Stage 2B): Davis aerodynamic resistance cache & tunnel/hood sensing
+        // =====================================================================
+        AerodynamicsModel.AeroSnapshot aero = phase2Enabled
+                ? aerodynamicsModel.evaluate(level, consist, cursor, speedBps, totalMass)
+                : AerodynamicsModel.AeroSnapshot.disabled(speedBps);
+        lastAeroSnapshots.put(consistId, aero);
+
+        // =====================================================================
         // Step 3 (Phase 4A): Non-blocking CEE snapshot consumption & TTL check
         // =====================================================================
         CeeCircuitBridge.Phase4aEvaluation p4a = null;
@@ -444,10 +487,14 @@ public final class Phase0aOrchestrator {
         // Step 4: Protection-prioritized arbitration & real-scale power model
         // =====================================================================
         double regenTargetW = regenInjectTargetsW.getOrDefault(consistId, 0.0);
+        Double manualServiceBrake = serviceBrakeDemands.get(consistId);
         boolean benchActive = benchTargetBps != null && benchTargetBps > 0.0;
 
         boolean usePhase1PowerModel = Phase1Config.enabled()
-                && (consist.isMultiCar() || phase1aTelemetryLogger.isRecording());
+                && (consist.isMultiCar()
+                        || phase1aTelemetryLogger.isRecording()
+                        || phase2aTelemetryLogger.isRecording()
+                        || phase2bTelemetryLogger.isRecording());
         double powerScale = usePhase1PowerModel
                 ? Phase1Config.mechanicalPowerScale()
                 : Phase0bConfig.mechanicalPowerScale();
@@ -457,12 +504,14 @@ public final class Phase0aOrchestrator {
         boolean ceePropulsionActive = false;
         double ceeTractionAccel = 0.0;
         boolean atoFinalApproachActive = false;
+        boolean engineProtectionOrEb = false;
         String activeControlLayer = "manual";
         double effectiveControlLimitBps = engineCeilingBps;
 
         // [1] Server Engine Protection (ProtectionEnvelopeController + EB Latch + Stage 1B dynamic limits)
         if (decision.allowedTraction() <= 0.0 || decision.brakeAccel() > 0.0) {
             activeControlLayer = "engine_protection";
+            engineProtectionOrEb = true;
         }
         if (computer.ebLatched()) {
             // Server-side EB latch (Spec §3.3): unconditional guaranteed braking >= b_min, traction = 0
@@ -470,6 +519,7 @@ public final class Phase0aOrchestrator {
             finalBrakeAccel = Math.max(finalBrakeAccel, Phase0aConfig.bMin());
             activeControlLayer = "engine_eb_latch";
             effectiveControlLimitBps = 0.0;
+            engineProtectionOrEb = true;
         }
 
         // Stage 1B dynamic speed limit enforcement (roll-rate, turnout, curve derailment, hunting cap):
@@ -483,6 +533,7 @@ public final class Phase0aOrchestrator {
             if (speedBps > stage1bLimitBps + 0.25) {
                 finalAllowedTraction = 0.0;
                 finalBrakeAccel = Math.max(finalBrakeAccel, Phase0aConfig.bMin());
+                engineProtectionOrEb = true;
                 if ("manual".equals(activeControlLayer)) {
                     activeControlLayer = "engine_track_limit";
                 }
@@ -530,6 +581,18 @@ public final class Phase0aOrchestrator {
             }
         }
 
+        // Optional Stage 2B direct service-brake bench demand (subordinate to [1] Engine Protection / EB)
+        if (!engineProtectionOrEb && manualServiceBrake != null && manualServiceBrake > 0.0) {
+            finalAllowedTraction = 0.0;
+            finalBrakeAccel = Math.max(finalBrakeAccel, manualServiceBrake);
+            atoDrivingTraction = false;
+            if ("manual".equals(activeControlLayer) || activeControlLayer.startsWith("ato_")) {
+                activeControlLayer = "blended_service_brake";
+            }
+        }
+
+        double extraAeroDrag = aero.extraAeroDragAccelBps2();
+
         if (ceeEnabled && consistStep15 != null && p4a != null) {
             boolean hvBreakerOpen = consistStep15.breakerMode() == HvBusCoupler.BreakerMode.OPEN;
             boolean ceeControlEnforced = benchActive
@@ -541,12 +604,13 @@ public final class Phase0aOrchestrator {
                     || p4a.bridgingDetected();
 
             if (finalAllowedTraction <= 0.0 || finalBrakeAccel > 0.0) {
-                // Phase 0A protection envelope / EB latch / ATC / ATO brake wins unconditionally
+                // Phase 0A protection envelope / EB latch / ATC / ATO / service brake wins unconditionally
                 ceePropulsionActive = false;
                 ceeTractionAccel = 0.0;
             } else if (atoDrivingTraction) {
                 // ATO traction: draw real power through CEE when catenary is energized; on non-electrified
                 // test lines (never energized & no CEE fault), drive cleanly via uniform multi-car impulse.
+                double atoCmdWithAero = ato.commandedTractionAccelBps2() + extraAeroDrag;
                 if (p4a.resultValid() && !hvBreakerOpen && p4a.wireVoltageV() >= Phase0bConfig.minOperatingVoltageV()
                         && p4a.wireVoltageV() <= Phase1Config.busOvervoltageTripV()) {
                     double vEff = Math.max(speedBps, Phase0bConfig.basePowerSpeedBps());
@@ -554,7 +618,7 @@ public final class Phase0aOrchestrator {
                     double powerLimitedAccel = mechPowerW / Math.max(1.0e-6, totalMass * vEff * powerScale);
                     ceePropulsionActive = true;
                     ceeTractionAccel = Mth.clamp(
-                            Math.min(ato.commandedTractionAccelBps2(), powerLimitedAccel),
+                            Math.min(atoCmdWithAero, powerLimitedAccel),
                             0.0,
                             Phase0bConfig.maxTractionAccelBps2()
                     );
@@ -565,7 +629,7 @@ public final class Phase0aOrchestrator {
                         && !consistStep15.delayFaultActive()
                         && !p4a.bridgingDetected()) {
                     ceePropulsionActive = true;
-                    ceeTractionAccel = Mth.clamp(ato.commandedTractionAccelBps2(), 0.0, Phase0bConfig.maxTractionAccelBps2());
+                    ceeTractionAccel = Mth.clamp(atoCmdWithAero, 0.0, Phase0bConfig.maxTractionAccelBps2());
                 } else {
                     finalAllowedTraction = 0.0;
                     ceePropulsionActive = false;
@@ -574,7 +638,7 @@ public final class Phase0aOrchestrator {
             } else if (ceeControlEnforced) {
                 if (p4a.resultValid() && !hvBreakerOpen && p4a.wireVoltageV() <= Phase1Config.busOvervoltageTripV()) {
                     if (benchActive && regenTargetW <= 0.0) {
-                        double aDrag = Phase0bConfig.universalDragCoeff() * speedBps;
+                        double aDrag = Phase0bConfig.universalDragCoeff() * speedBps + extraAeroDrag;
                         double aReq = Mth.clamp(
                                 aDrag + Phase0bConfig.cruiseSpeedKp() * (effectiveBenchTargetBps - speedBps),
                                 0.0,
@@ -618,6 +682,7 @@ public final class Phase0aOrchestrator {
                                     || benchActive;
                             if (faultOrLostSupply) {
                                 finalBrakeAccel = Math.max(finalBrakeAccel, Phase0aConfig.bMin());
+                                engineProtectionOrEb = true;
                             }
                         }
                     }
@@ -625,7 +690,34 @@ public final class Phase0aOrchestrator {
             }
         } else if (atoDrivingTraction && finalAllowedTraction > 0.0 && finalBrakeAccel <= 0.0) {
             ceePropulsionActive = true;
-            ceeTractionAccel = Mth.clamp(ato.commandedTractionAccelBps2(), 0.0, Phase0bConfig.maxTractionAccelBps2());
+            ceeTractionAccel = Mth.clamp(
+                    ato.commandedTractionAccelBps2() + extraAeroDrag,
+                    0.0,
+                    Phase0bConfig.maxTractionAccelBps2()
+            );
+        }
+
+        // =====================================================================
+        // Step 4B (Stage 2B): 3-Stage Blended Service Brake + Layer [4] Invariant Guarantee
+        // =====================================================================
+        boolean serviceBrakingNow = !engineProtectionOrEb && finalBrakeAccel > 0.0;
+        BlendedBrakeController.BlendedBrakeSnapshot blended = phase2Enabled
+                ? blendedBrakeController.evaluate(
+                        consistId,
+                        finalBrakeAccel,
+                        engineProtectionOrEb,
+                        speedBps,
+                        totalMass,
+                        powerScale,
+                        ceeEnabled,
+                        consistStep15,
+                        p4a,
+                        obsTick
+                )
+                : BlendedBrakeController.BlendedBrakeSnapshot.idle(25.0, false, 25.0, 1.0);
+        lastBlendedBrakes.put(consistId, blended);
+        if (phase2Enabled && (engineProtectionOrEb || serviceBrakingNow)) {
+            finalBrakeAccel = blended.totalAppliedBrakeBps2();
         }
 
         String activeBenchTag = resolveBenchTag(benchActive, benchTargetBps, regenTargetW, speedBps);
@@ -770,6 +862,62 @@ public final class Phase0aOrchestrator {
                 activeBenchTag
         );
 
+        RegenAbsorberDevice.AbsorberSummary absorberSummary = RegenAbsorberDevice.summarizeDimension(level.dimension());
+        TrainPhysicsBridge.Phase2bTickContext phase2bCtx = new TrainPhysicsBridge.Phase2bTickContext(
+                consist.carCount(),
+                playersOnline,
+                playersOnline == 0,
+                consist.consistLengthBlocks(),
+                preload.allCarsTier1Covered(),
+                preload.stickyPermitRevokedCount(),
+                activeControlLayer,
+                blended.brakeDemandBps2(),
+                blended.regenBrakeBps2(),
+                blended.eddyBrakeBps2(),
+                blended.airBrakeBps2(),
+                blended.emergencyBrakeBps2(),
+                blended.eddyTempC(),
+                blended.eddyOverheated(),
+                blended.airTempC(),
+                blended.airEfficiency(),
+                blended.regenFadeFactor(),
+                blended.lowerBrakeHandoffActive(),
+                blended.handoffLatencyTicks(),
+                consistStep15 != null ? consistStep15.circuitGen() : 0L,
+                p4a != null ? p4a.resultGen() : -1L,
+                p4a != null ? p4a.resultAgeTicks() : -1,
+                p4a != null && p4a.resultValid(),
+                p4a != null && p4a.bridgingDetected(),
+                consistStep15 != null && consistStep15.anyPantoConnected(),
+                p4a != null ? p4a.wireVoltageV() : 0.0,
+                p4a != null ? p4a.drawnPowerW() : 0.0,
+                p4a != null ? p4a.regenInjectedW() : 0.0,
+                p4a != null ? p4a.regenAcceptedW() : 0.0,
+                absorberSummary.totalAbsorbedPowerW(),
+                absorberSummary.maxTerminalVoltageV(),
+                p4a != null ? p4a.ceeSolveMs() : 0.0,
+                p4a != null ? p4a.mainThreadWaitNs() : 0L,
+                p4a != null ? p4a.solverLatencyTicks() : -1,
+                aero.cAeroCached(),
+                aero.cAeroRecalcCountDuringMotion(),
+                aero.rhoEff(),
+                aero.davisResistAccelBps2(),
+                aero.extraAeroDragAccelBps2(),
+                aero.inTunnel(),
+                aero.tunnelBlockageRatio(),
+                aero.tunnelHoodDetected(),
+                aero.tunnelPressurePeakPa(),
+                activeConsistCount,
+                preload.baselineLoadedChunks(),
+                preload.hsrAddedChunks(),
+                preload.tier1EffectiveChunks(),
+                preload.tier2EffectiveChunks(),
+                preload.pendingNewGenChunks(),
+                preload.newGenRequestsThisTick(),
+                this.lastServerTickMs,
+                activeBenchTag
+        );
+
         long cmdGen = physicsBridge.getControllerGeneration(consistId);
         TrainPhysicsBridge.PhysicsCommand command = new TrainPhysicsBridge.PhysicsCommand(
                 physicsBridge.nextCommandId(),
@@ -779,7 +927,8 @@ public final class Phase0aOrchestrator {
                 finalBrakeAccel,
                 ceePropulsionActive,
                 ceeTractionAccel,
-                atoFinalApproachActive
+                atoFinalApproachActive,
+                extraAeroDrag
         );
         TrainPhysicsBridge.ObservationContext obs = new TrainPhysicsBridge.ObservationContext(
                 obsTick,
@@ -794,17 +943,40 @@ public final class Phase0aOrchestrator {
                 phase0bCtx,
                 phase1aCtx,
                 phase1bCtx,
-                phase2aCtx
+                phase2aCtx,
+                phase2bCtx
         );
         physicsBridge.submitCommand(consistId, command, obs);
 
         // =====================================================================
-        // Step 5A (Stage 1B): Differential SyncCarriageVisualPayload broadcast (NO BlockState writes)
+        // Step 5A (Stage 1B + Stage 2B): Differential SyncCarriageVisualPayload broadcast
+        //           (carries visual roll + 4-layer client VVVF audio state; ZERO BlockState writes)
         // =====================================================================
         boolean anyHvEnergized = p4a != null && p4a.hvEnergizedUnits() > 0;
         boolean pantoRaised = consistStep15 == null || consistStep15.anyPantoConnected();
-        float vvvfNotchPlaceholder = (float) Mth.clamp(ceeTractionAccel / Math.max(0.5, Phase0bConfig.maxTractionAccelBps2()), 0.0, 1.0);
-        broadcastCarriageVisualsDiff(level, stage1b, obsTick, (float) speedBps, pantoRaised, anyHvEnergized, vvvfNotchPlaceholder);
+        float tractionRatio = (float) Mth.clamp(
+                ceeTractionAccel / Math.max(0.5, Phase0bConfig.maxTractionAccelBps2()),
+                0.0,
+                1.0
+        );
+        float regenRatio = blended.regenAudioRatio();
+        float vvvfNotch = Math.max(tractionRatio, regenRatio);
+        String soundProfile = consistSoundProfiles.getOrDefault(consistId, Phase2Config.defaultSoundProfile());
+        broadcastCarriageVisualsDiff(
+                level,
+                stage1b,
+                obsTick,
+                (float) speedBps,
+                pantoRaised,
+                anyHvEnergized,
+                vvvfNotch,
+                tractionRatio,
+                regenRatio,
+                aero.inTunnel(),
+                aero.tunnelPressureNorm(),
+                soundProfile,
+                this.vvvfClientRecordRunNo
+        );
 
         // =====================================================================
         // Step 5 (Phase 4B): Non-blocking CEE circuit intent enqueue
@@ -815,6 +987,9 @@ public final class Phase0aOrchestrator {
             boolean forceTopoRecreate = false;
             boolean hvAllowsLoad = consistStep15.anyPantoConnected()
                     && consistStep15.breakerMode() != HvBusCoupler.BreakerMode.OPEN;
+            double desiredRegenW = regenTargetW > 0.0
+                    ? regenTargetW
+                    : (phase2Enabled ? blended.regenRequestedPowerW() : 0.0);
 
             if (benchUpdateMode == BenchUpdateMode.RESIST && hvAllowsLoad) {
                 targetLoadR = 200.0 + 100.0 * Math.sin(obsTick * 0.2);
@@ -822,13 +997,13 @@ public final class Phase0aOrchestrator {
             } else if (benchUpdateMode == BenchUpdateMode.TOPO && hvAllowsLoad) {
                 targetLoadR = 250.0;
                 forceTopoRecreate = true;
-            } else if (regenTargetW > 0.0
+            } else if (desiredRegenW > 0.0
                     && hvAllowsLoad
                     && !consistStep15.forceDisconnectActive()
                     && !consistStep15.delayFaultActive()
                     && !p4a.bridgingDetected()
                     && !p4a.ttlExpired()) {
-                effectiveRegenW = regenTargetW;
+                effectiveRegenW = desiredRegenW;
             } else if ((benchActive || atoDrivingTraction)
                     && finalAllowedTraction > 0.0
                     && finalBrakeAccel <= 0.0
@@ -838,9 +1013,9 @@ public final class Phase0aOrchestrator {
                     && !p4a.bridgingDetected()
                     && !p4a.ttlExpired()
                     && !(p4a.resultGen() == consistStep15.circuitGen() && p4a.underVoltage())) {
-                double aDrag = Phase0bConfig.universalDragCoeff() * speedBps;
+                double aDrag = Phase0bConfig.universalDragCoeff() * speedBps + extraAeroDrag;
                 double aReq = atoDrivingTraction
-                        ? Mth.clamp(ato.commandedTractionAccelBps2(), 0.0, Phase0bConfig.maxTractionAccelBps2())
+                        ? Mth.clamp(ato.commandedTractionAccelBps2() + extraAeroDrag, 0.0, Phase0bConfig.maxTractionAccelBps2())
                         : Mth.clamp(
                                 aDrag + Phase0bConfig.cruiseSpeedKp() * (effectiveBenchTargetBps - speedBps),
                                 0.0,
@@ -952,11 +1127,15 @@ public final class Phase0aOrchestrator {
         phase1aTelemetryLogger.stop();
         phase1bTelemetryLogger.stop();
         phase2aTelemetryLogger.stop();
+        phase2bTelemetryLogger.stop();
         Phase1Config.clearRuntimeOverrides();
         tiltingController.clearAll();
         computerMonitor.clearAll();
         atcController.clearAll();
         atoController.clearAll();
+        blendedBrakeController.clearAll();
+        aerodynamicsModel.clearAll();
+        RegenAbsorberDevice.clearAllReadings();
         ceeBridge.clearAll();
         preloader.clearAll(event.getServer());
         envelopeController.clearAll();
@@ -974,9 +1153,14 @@ public final class Phase0aOrchestrator {
         lastComputerSnapshots.clear();
         lastAtcSnapshots.clear();
         lastAtoCommands.clear();
+        lastBlendedBrakes.clear();
+        lastAeroSnapshots.clear();
         lastSentCarVisuals.clear();
         benchLoadTargetsBps.clear();
         regenInjectTargetsW.clear();
+        serviceBrakeDemands.clear();
+        consistSoundProfiles.clear();
+        vvvfClientRecordRunNo = 0;
         lastValidSignedVoltageV.clear();
         lastTotalMass.clear();
         launchHintSpeedsBps.clear();
@@ -1663,11 +1847,18 @@ public final class Phase0aOrchestrator {
             float speedBps,
             boolean pantoRaised,
             boolean hvEnergized,
-            float vvvfNotch
+            float vvvfNotch,
+            float tractionRatio,
+            float regenRatio,
+            boolean inTunnel,
+            float tunnelPressureNorm,
+            String soundProfile,
+            int vvvfRecordRunNo
     ) {
         if (level.players().isEmpty()) {
             return;
         }
+        String safeProfile = soundProfile != null && !soundProfile.isEmpty() ? soundProfile : "vvvf_sic_hsr";
         for (TiltingBogieController.CarDynamics cd : stage1b.perCar()) {
             SyncCarriageVisualPayload next = new SyncCarriageVisualPayload(
                     cd.subLevelId(),
@@ -1681,16 +1872,29 @@ public final class Phase0aOrchestrator {
                     pantoRaised,
                     hvEnergized,
                     cd.huntingActive(),
-                    vvvfNotch
+                    vvvfNotch,
+                    tractionRatio,
+                    regenRatio,
+                    inTunnel,
+                    tunnelPressureNorm,
+                    safeProfile,
+                    vvvfRecordRunNo
             );
             SyncCarriageVisualPayload prev = lastSentCarVisuals.get(cd.subLevelId());
             boolean changed = prev == null
                     || Math.abs(prev.cantRad() - next.cantRad()) > 5.0e-4f
                     || Math.abs(prev.tiltRad() - next.tiltRad()) > 5.0e-4f
                     || Math.abs(prev.innerRailLift() - next.innerRailLift()) > 5.0e-4f
+                    || Math.abs(prev.speedBps() - next.speedBps()) > 0.25f
+                    || Math.abs(prev.tractionRatio() - next.tractionRatio()) > 0.02f
+                    || Math.abs(prev.regenRatio() - next.regenRatio()) > 0.02f
                     || prev.pantoRaised() != next.pantoRaised()
                     || prev.hvEnergized() != next.hvEnergized()
                     || prev.huntingActive() != next.huntingActive()
+                    || prev.inTunnel() != next.inTunnel()
+                    || Math.abs(prev.tunnelPressureNorm() - next.tunnelPressureNorm()) > 0.04f
+                    || !safeProfile.equals(prev.soundProfile())
+                    || prev.vvvfRecordRunNo() != next.vvvfRecordRunNo()
                     || (obsTick - prev.serverTick()) >= 10L;
             if (changed) {
                 lastSentCarVisuals.put(cd.subLevelId(), next);
@@ -1966,6 +2170,159 @@ public final class Phase0aOrchestrator {
                         Double.isFinite(ato.stationDistanceB()) ? String.format(Locale.ROOT, "%.2fb", ato.stationDistanceB()) : "none",
                         Double.isFinite(ato.stopErrorB()) ? String.format(Locale.ROOT, "%+.3fb", ato.stopErrorB()) : "n/a",
                         ato.stoppedAtTarget()
+                ));
+            }
+        }
+        return sb.toString();
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 2 Stage 2B Command Facade (used by /btdebug phase2b ...)
+    // -------------------------------------------------------------------------
+
+    public Path startPhase2bRecording(MinecraftServer server, String testId, int runNo) throws IOException {
+        List<UUID> ids = commandTargetTrainIds();
+        resetAllOriginsForRecording(ids);
+        aerodynamicsModel.resetAllMotionRecalcCounters();
+        return phase2bTelemetryLogger.start(server, testId, runNo);
+    }
+
+    @Nullable
+    public Path stopPhase2bRecording() {
+        Path closed = phase2bTelemetryLogger.stop();
+        if (!isAnyRecordingActive()) {
+            physicsBridge.setTelemetryTargetTrain(null);
+        }
+        return closed;
+    }
+
+    public int setServiceBrakeDemandAll(@Nullable Double bps2) {
+        List<UUID> ids = commandTargetTrainIds();
+        for (UUID id : ids) {
+            if (bps2 == null || bps2 <= 0.0) {
+                serviceBrakeDemands.remove(id);
+            } else {
+                serviceBrakeDemands.put(id, bps2);
+            }
+        }
+        return ids.size();
+    }
+
+    public int setEddyTemperatureAll(double tempC) {
+        List<UUID> ids = commandTargetTrainIds();
+        for (UUID id : ids) {
+            blendedBrakeController.setEddyTemperature(id, tempC);
+        }
+        return ids.size();
+    }
+
+    public int setAirTemperatureAll(double tempC) {
+        List<UUID> ids = commandTargetTrainIds();
+        for (UUID id : ids) {
+            blendedBrakeController.setAirTemperature(id, tempC);
+        }
+        return ids.size();
+    }
+
+    public int setSoundProfileAll(String profileId) {
+        List<UUID> ids = commandTargetTrainIds();
+        for (UUID id : ids) {
+            consistSoundProfiles.put(id, profileId);
+        }
+        return ids.size();
+    }
+
+    public void setVvvfClientRecordRunNo(int runNo) {
+        this.vvvfClientRecordRunNo = Math.max(0, runNo);
+    }
+
+    public String formatPhase2bStatus(@Nullable ServerLevel level) {
+        StringBuilder sb = new StringBuilder();
+        RegenAbsorberDevice.AbsorberSummary abs = level != null
+                ? RegenAbsorberDevice.summarizeDimension(level.dimension())
+                : RegenAbsorberDevice.AbsorberSummary.EMPTY;
+        sb.append(String.format(
+                Locale.ROOT,
+                "recording=%s(%s) target=%s scale=%.2f budget=%d/%d absorber(on=%s,cnt=%d,P=%.1fkW,V=%.0fV) vvvf_rec=%d tick_ms=%.2f",
+                phase2bTelemetryLogger.isRecording(),
+                phase2bTelemetryLogger.isRecording()
+                        ? phase2bTelemetryLogger.activeTestId() + "_run" + phase2bTelemetryLogger.activeRunNo()
+                                + " rows=" + phase2bTelemetryLogger.rowsWritten()
+                        : "idle",
+                selectedCommandConsistId != null ? shortId(selectedCommandConsistId) : "all",
+                Phase1Config.mechanicalPowerScale(),
+                preloader.getEffectiveLoadedChunks(),
+                preloader.getGlobalBudgetCap(),
+                RegenAbsorberDevice.isGlobalEnabled(),
+                abs.deviceCount(),
+                abs.totalAbsorbedPowerW() / 1000.0,
+                abs.maxTerminalVoltageV(),
+                this.vvvfClientRecordRunNo,
+                this.lastServerTickMs
+        ));
+        List<UUID> ids = activeTrainIds();
+        sb.append(" consists=").append(ids.size()).append(" cars=").append(totalActiveCarCount());
+        for (UUID id : ids) {
+            TrainConsistSnapshot consist = lastConsists.get(id);
+            BlendedBrakeController.BlendedBrakeSnapshot br = lastBlendedBrakes.get(id);
+            AerodynamicsModel.AeroSnapshot ae = lastAeroSnapshots.get(id);
+            CeeCircuitBridge.Phase4aEvaluation p4a = lastPhase4a.get(id);
+            SplineChunkPreloader.PreloadSnapshot pl = lastPreloadSnapshots.get(id);
+            sb.append(String.format(
+                    Locale.ROOT,
+                    "\n  [%s:%dcar] v=%.2fb/s prof=%s",
+                    shortId(id),
+                    consist != null ? consist.carCount() : 1,
+                    physicsBridge.getLastMeasuredSpeedBps(id),
+                    consistSoundProfiles.getOrDefault(id, Phase2Config.defaultSoundProfile())
+            ));
+            if (br != null) {
+                sb.append(String.format(
+                        Locale.ROOT,
+                        " brake(dem=%.2f reg=%.2f ed=%.2f[%.0fC%s] air=%.2f[%.0fC/%.2f] emg=%.2f fade=%.2f)",
+                        br.brakeDemandBps2(),
+                        br.regenBrakeBps2(),
+                        br.eddyBrakeBps2(),
+                        br.eddyTempC(),
+                        br.eddyOverheated() ? "!" : "",
+                        br.airBrakeBps2(),
+                        br.airTempC(),
+                        br.airEfficiency(),
+                        br.emergencyBrakeBps2(),
+                        br.regenFadeFactor()
+                ));
+            }
+            if (p4a != null) {
+                sb.append(String.format(
+                        Locale.ROOT,
+                        " cee(V=%.0fV P=%.1fkW reg=%.1f/%.1fkW)",
+                        p4a.wireVoltageV(),
+                        p4a.drawnPowerW() / 1000.0,
+                        p4a.regenAcceptedW() / 1000.0,
+                        p4a.regenInjectedW() / 1000.0
+                ));
+            }
+            if (ae != null) {
+                sb.append(String.format(
+                        Locale.ROOT,
+                        " aero(C=%.4f recalc=%d rho=%.2f tun=%s hood=%s peak=%.0fPa)",
+                        ae.cAeroCached(),
+                        ae.cAeroRecalcCountDuringMotion(),
+                        ae.rhoEff(),
+                        ae.inTunnel(),
+                        ae.tunnelHoodDetected(),
+                        ae.tunnelPressurePeakPa()
+                ));
+            }
+            if (pl != null) {
+                sb.append(String.format(
+                        Locale.ROOT,
+                        " chunks(eff=%d t1=%d t2=%d newGen=%d/%d)",
+                        pl.effectiveLoadedChunks(),
+                        pl.tier1EffectiveChunks(),
+                        pl.tier2EffectiveChunks(),
+                        pl.newGenRequestsThisTick(),
+                        pl.pendingNewGenChunks()
                 ));
             }
         }
