@@ -22,6 +22,7 @@ import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.Blocks;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 
 /**
@@ -147,6 +148,21 @@ public final class Phase2bCommands {
                                                                 ctx.getSource(),
                                                                 true,
                                                                 DoubleArgumentType.getDouble(ctx, "ohm")
+                                                        )))))
+                                .then(Commands.literal("build_part2_corridors")
+                                        .executes(ctx -> buildPart2Corridors(ctx.getSource(), 2500))
+                                        .then(Commands.argument("length_b", IntegerArgumentType.integer(200, 10000))
+                                                .executes(ctx -> buildPart2Corridors(
+                                                        ctx.getSource(),
+                                                        IntegerArgumentType.getInteger(ctx, "length_b")
+                                                ))))
+                                .then(Commands.literal("extend_ungen_corridors")
+                                        .then(Commands.argument("start_x", IntegerArgumentType.integer(100, 100000))
+                                                .then(Commands.argument("length_b", IntegerArgumentType.integer(200, 30000))
+                                                        .executes(ctx -> extendUngenCorridors(
+                                                                ctx.getSource(),
+                                                                IntegerArgumentType.getInteger(ctx, "start_x"),
+                                                                IntegerArgumentType.getInteger(ctx, "length_b")
                                                         )))))
                                 .then(Commands.literal("status")
                                         .executes(ctx -> showStatus(ctx.getSource()))))
@@ -389,6 +405,40 @@ public final class Phase2bCommands {
                 enable,
                 ohm
         );
+        src.sendSuccess(() -> Component.literal("[Phase2B] " + msg), true);
+        return 1;
+    }
+
+    private int buildPart2Corridors(CommandSourceStack src, int length) {
+        if (!verifySafeOfflineWorldEdit(src)) {
+            return 0;
+        }
+        ServerLevel level = src.getLevel();
+        Phase2bWorldBuilder.ParallelLineResult line2 = Phase2bWorldBuilder.buildPart2ParallelLine(
+                level, 2, 0, length, -60, 10, Blocks.GOLD_BLOCK
+        );
+        Phase2bWorldBuilder.ParallelLineResult line3 = Phase2bWorldBuilder.buildPart2ParallelLine(
+                level, 3, 0, length, -60, 30, Blocks.DIAMOND_BLOCK
+        );
+        src.sendSuccess(() -> Component.literal(String.format(
+                Locale.ROOT,
+                "[Phase2B] Built Part 2 parallel corridors (length=%db, y=-60):\n"
+                        + "  Line 2 (z=%d): track %s->%s | catenary=%d spans (feeder=%s) | Substation2 terminal=%s (GOLD marker) | Absorber=%s\n"
+                        + "  Line 3 (z=%d): track %s->%s | catenary=%d spans (feeder=%s) | Substation3 terminal=%s (DIAMOND marker) | Absorber=%s",
+                length,
+                line2.trackZ(), line2.trackStart().toShortString(), line2.trackEnd().toShortString(),
+                line2.catenarySpans(), line2.feederId(), line2.substationTerminal().toShortString(), line2.absorberPos().toShortString(),
+                line3.trackZ(), line3.trackStart().toShortString(), line3.trackEnd().toShortString(),
+                line3.catenarySpans(), line3.feederId(), line3.substationTerminal().toShortString(), line3.absorberPos().toShortString()
+        )), true);
+        return 1;
+    }
+
+    private int extendUngenCorridors(CommandSourceStack src, int startX, int length) {
+        if (!verifySafeOfflineWorldEdit(src)) {
+            return 0;
+        }
+        String msg = Phase2bWorldBuilder.extendUngenCorridors(src.getLevel(), startX, length, -60);
         src.sendSuccess(() -> Component.literal("[Phase2B] " + msg), true);
         return 1;
     }

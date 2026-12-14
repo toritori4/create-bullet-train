@@ -21,6 +21,7 @@ import java.util.Objects;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ChunkLevel;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
@@ -30,6 +31,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -188,6 +190,7 @@ public final class SplineChunkPreloader {
     private final Map<ResourceKey<Level>, Long2IntOpenHashMap> effectiveLoadedRefCounts = new HashMap<>();
     private final Map<ResourceKey<Level>, Long2IntOpenHashMap> tier1EffectiveRefCounts = new HashMap<>();
     private final Map<ResourceKey<Level>, Long2IntOpenHashMap> tier2EffectiveRefCounts = new HashMap<>();
+    private final Map<ResourceKey<Level>, LongOpenHashSet> knownGeneratedChunksByDim = new HashMap<>();
     // Per-dimension chunk -> first tick when FULL + inBlockTickingRange became simultaneously true
     private final Map<ResourceKey<Level>, Long2LongOpenHashMap> chunkReadySinceTicks = new HashMap<>();
 
@@ -495,6 +498,7 @@ public final class SplineChunkPreloader {
         boolean budgetCapped = false;
         int newGenRequestsThisTick = 0;
         int maxNewGenPerTick = Phase2Config.maxNewGenRequestsPerTick();
+        LongOpenHashSet knownGen = knownGeneratedChunksByDim.computeIfAbsent(dim, k -> new LongOpenHashSet());
         if (!state.permitFrozen && !cursor.isDerailed()) {
             for (long chunkLong : orderedForwardChunks) {
                 if (state.tier1Chunks.contains(chunkLong) || state.tier2StickyChunks.containsKey(chunkLong)) {
@@ -502,7 +506,7 @@ public final class SplineChunkPreloader {
                 }
                 int cx = ChunkPos.getX(chunkLong);
                 int cz = ChunkPos.getZ(chunkLong);
-                boolean needsGen = chunkSource.getChunkNow(cx, cz) == null;
+                boolean needsGen = isCorridorChunkUngenerated(chunkSource, knownGen, cx, cz);
                 if (needsGen && newGenRequestsThisTick >= maxNewGenPerTick) {
                     // Throttle ungenerated chunk submission rate without marking budget exhaustion
                     break;
@@ -524,19 +528,37 @@ public final class SplineChunkPreloader {
         state.lastBudgetCapped = budgetCapped;
         state.lastNewGenRequestsThisTick = newGenRequestsThisTick;
 
-        // 5. Refresh FULL + inBlockTickingRange readiness timers for all permitted chunks & count pending new-gen
+        // 5. Refresh FULL + inBlockTickingRange readiness timers for all permitted chunks & count truly
+        //    newly generating chunks (non-blocking O(1) ChunkHolder status check; 0 on pre-generated corridors).
         LongSet allPermitted = new LongOpenHashSet(state.tier1Chunks.size() + state.tier2StickyChunks.size());
         allPermitted.addAll(state.tier1Chunks);
         allPermitted.addAll(state.tier2StickyChunks.keySet());
-        int pendingNewGenChunks = 0;
+        LongOpenHashSet pendingNewGenSet = new LongOpenHashSet();
         LongIterator permIt = allPermitted.iterator();
         while (permIt.hasNext()) {
             long cl = permIt.nextLong();
-            if (chunkSource.getChunkNow(ChunkPos.getX(cl), ChunkPos.getZ(cl)) == null) {
-                pendingNewGenChunks++;
+            int cx = ChunkPos.getX(cl);
+            int cz = ChunkPos.getZ(cl);
+            if (chunkSource.getChunkNow(cx, cz) != null) {
+                knownGen.add(cl);
+            }
+            for (int dz : new int[]{-8, -4, 0, 4, 8}) {
+                long probeCl = ChunkPos.asLong(cx, cz + dz);
+                ChunkHolder holder = chunkSource.chunkMap.getVisibleChunkIfPresent(probeCl);
+                if (holder != null) {
+                    ChunkStatus persisted = holder.getPersistedStatus();
+                    ChunkStatus latest = holder.getLatestStatus();
+                    if ((persisted != null && persisted.isOrAfter(ChunkStatus.FULL))
+                            || (latest != null && latest.isOrAfter(ChunkStatus.FULL))) {
+                        knownGen.add(probeCl);
+                    } else if (!knownGen.contains(probeCl)) {
+                        pendingNewGenSet.add(probeCl);
+                    }
+                }
             }
             updateChunkReadinessTimer(level, dim, cl, currentTick);
         }
+        int pendingNewGenChunks = pendingNewGenSet.size();
 
         // 6. Measure continuous ready permitted distance d_ready from physical nose
         double measureLimit = Math.max(maxLookahead, Phase0aConfig.maxForwardLookaheadBlocks());
@@ -613,7 +635,46 @@ public final class SplineChunkPreloader {
         effectiveLoadedRefCounts.clear();
         tier1EffectiveRefCounts.clear();
         tier2EffectiveRefCounts.clear();
+        knownGeneratedChunksByDim.clear();
         chunkReadySinceTicks.clear();
+    }
+
+    /**
+     * Non-blocking O(1) check whether submitting a Tier 2 ticket at {@code (cx, cz)} will trigger genuine
+     * world generation (either on center or its lateral {@code +/-8} chunk propagation halo).
+     * Returns {@code false} once chunks are already persisted or known generated in this session.
+     */
+    private static boolean isCorridorChunkUngenerated(
+            ServerChunkCache chunkSource,
+            LongOpenHashSet knownGen,
+            int cx,
+            int cz
+    ) {
+        for (int dz : new int[]{0, -8, 8}) {
+            long cl = ChunkPos.asLong(cx, cz + dz);
+            if (knownGen.contains(cl)) {
+                continue;
+            }
+            if (chunkSource.getChunkNow(cx, cz + dz) != null) {
+                knownGen.add(cl);
+                continue;
+            }
+            ChunkHolder holder = chunkSource.chunkMap.getVisibleChunkIfPresent(cl);
+            if (holder != null) {
+                ChunkStatus persisted = holder.getPersistedStatus();
+                ChunkStatus latest = holder.getLatestStatus();
+                if ((persisted != null && persisted.isOrAfter(ChunkStatus.FULL))
+                        || (latest != null && latest.isOrAfter(ChunkStatus.FULL))) {
+                    knownGen.add(cl);
+                    continue;
+                }
+                return true;
+            }
+            if (dz != 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static double computeEffectiveLookaheadBlocks(

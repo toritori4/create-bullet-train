@@ -1,17 +1,32 @@
 package com.example.bullettrain.debug;
 
+import com.example.bullettrain.bridge.cee.FeederTopologyIndex;
 import com.example.bullettrain.registry.ModBlocks;
 import com.george_vi.electroenergetics.CEEBlocks;
 import com.george_vi.electroenergetics.CEEWireTypes;
 import com.george_vi.electroenergetics.content.electronic_components.resistor.ResistorBlockEntity;
 import com.george_vi.electroenergetics.content.electronic_components.resistor.ResistorDevice;
+import com.george_vi.electroenergetics.content.railway_electrification.catenary.CatenaryConnection;
+import com.george_vi.electroenergetics.content.railway_electrification.catenary.CatenaryHolderBlock;
 import com.george_vi.electroenergetics.devices.device.DevicesSavedData;
 import com.george_vi.electroenergetics.foundation.nodes.InWorldNode;
 import com.george_vi.electroenergetics.simulation.infrastructure.InfrastructureSavedData;
+import com.simibubi.create.content.trains.track.TrackBlock;
+import com.simibubi.create.content.trains.track.TrackPropagator;
+import com.simibubi.create.content.trains.track.TrackShape;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 
 /**
  * Offline pre-test world builder helpers for Phase 2 Stage 2B ({@code 2B-T1} regen absorber placement &amp;
@@ -131,6 +146,188 @@ public final class Phase2bWorldBuilder {
             return "RESTORED direct catenary span " + holderA.toShortString() + " <-> " + holderB.toShortString()
                     + " (removed resistor at " + resPos.toShortString() + ")";
         }
+    }
+
+    public record ParallelLineResult(
+            int lineNumber,
+            int trackZ,
+            BlockPos trackStart,
+            BlockPos trackEnd,
+            BlockPos substationTerminal,
+            BlockPos absorberPos,
+            String feederId,
+            int catenarySpans
+    ) {
+    }
+
+    /**
+     * Builds a complete parallel straight +X test line (track + independent catenary + regen_absorber)
+     * for Part 2 ({@code 2B-T4}) 3-consist simultaneous endurance testing.
+     */
+    public static ParallelLineResult buildPart2ParallelLine(
+            ServerLevel level,
+            int lineNumber,
+            int startX,
+            int length,
+            int trackY,
+            int trackZ,
+            Block markerBlock
+    ) {
+        Phase0aTrackBuilder.BuildResult trackRes = Phase0aTrackBuilder.buildStraightTrackX(
+                level,
+                new BlockPos(startX, trackY, trackZ),
+                length
+        );
+
+        Block rawHolder = BuiltInRegistries.BLOCK.get(ResourceLocation.fromNamespaceAndPath("electroenergetics", "catenary_holder"));
+        if (!(rawHolder instanceof CatenaryHolderBlock holderBlock)) {
+            throw new IllegalStateException("Missing electroenergetics:catenary_holder");
+        }
+        BlockState holderState = holderBlock.defaultBlockState();
+        InfrastructureSavedData sd = InfrastructureSavedData.load(level);
+
+        int holderY = trackY + 6; // y = -60 + 6 = -54 (exact match to Line 1)
+        List<BlockPos> holders = new ArrayList<>();
+        int endX = startX + length - 15;
+        for (int x = startX + 5; x <= endX; x += 40) {
+            holders.add(new BlockPos(x, holderY, trackZ));
+        }
+        for (int i = 0; i < holders.size(); i++) {
+            placeCatenaryMast(level, sd, holderState, holders.get(i), trackY, trackZ, i == 0 ? markerBlock : null);
+        }
+        int spans = connectCatenaryChain(sd, holders);
+
+        BlockPos termPos = holders.get(0);
+        BlockPos absorberCatPos = holders.size() > 1 ? holders.get(1) : termPos;
+        BlockPos absorberPos = new BlockPos(absorberCatPos.getX(), trackY + 1, trackZ + 6);
+        placeAndWireAbsorber(level, absorberPos, absorberCatPos);
+
+        sd.setDirty();
+        sd.wireSimulationState.reloadLazyConnections();
+
+        FeederTopologyIndex idx = new FeederTopologyIndex();
+        idx.refresh(sd, null, level.getServer().getTickCount(), true);
+        String feederId = idx.resolveFeederId(sd, new InWorldNode(0, termPos));
+
+        return new ParallelLineResult(
+                lineNumber,
+                trackZ,
+                trackRes.startPos(),
+                trackRes.endPos(),
+                termPos,
+                absorberPos,
+                feederId,
+                spans
+        );
+    }
+
+    /**
+     * Extends straight +X tracks and catenary along Lines 1, 2, 3 ({@code z = -10, +10, +30}) WITHOUT
+     * pre-generating lateral halo chunks ({@code |dz| > 0}), leaving the +/-12 chunk propagation zone
+     * genuinely ungenerated for {@code 2B-T4} {@code *_ungen} testing.
+     */
+    public static String extendUngenCorridors(ServerLevel level, int startX, int length, int trackY) {
+        Block rawTrack = BuiltInRegistries.BLOCK.get(ResourceLocation.fromNamespaceAndPath("create", "track"));
+        Block rawHolder = BuiltInRegistries.BLOCK.get(ResourceLocation.fromNamespaceAndPath("electroenergetics", "catenary_holder"));
+        if (!(rawTrack instanceof TrackBlock trackBlock) || !(rawHolder instanceof CatenaryHolderBlock)) {
+            throw new IllegalStateException("Missing create:track or electroenergetics:catenary_holder");
+        }
+        BlockState trackState = trackBlock.defaultBlockState()
+                .setValue(TrackBlock.SHAPE, TrackShape.XO)
+                .setValue(TrackBlock.HAS_BE, false)
+                .setValue(BlockStateProperties.WATERLOGGED, false);
+        BlockState ballast = Blocks.SMOOTH_STONE.defaultBlockState();
+        BlockState holderState = rawHolder.defaultBlockState();
+        InfrastructureSavedData sd = InfrastructureSavedData.load(level);
+
+        int[] lineZs = new int[]{-10, 10, 30};
+        int holderY = trackY + 6;
+        int totalSpans = 0;
+
+        for (int trackZ : lineZs) {
+            // Load ONLY the exact track chunk column (cz = trackZ >> 4), never lateral halo chunks
+            int cz = trackZ >> 4;
+            int minCx = (startX - 40) >> 4;
+            int maxCx = (startX + length) >> 4;
+            for (int cx = minCx; cx <= maxCx; cx++) {
+                level.getChunk(cx, cz, ChunkStatus.FULL, true);
+            }
+            for (int x = startX; x < startX + length; x++) {
+                BlockPos tp = new BlockPos(x, trackY, trackZ);
+                BlockPos bp = new BlockPos(x, trackY - 1, trackZ);
+                if (!level.getBlockState(bp).isSolidRender(level, bp)) {
+                    level.setBlock(bp, ballast, Block.UPDATE_CLIENTS);
+                }
+                level.setBlock(tp, trackState, Block.UPDATE_ALL);
+            }
+            // Connect cleanly to existing western track at startX - 1
+            TrackPropagator.onRailAdded(level, new BlockPos(startX - 1, trackY, trackZ), trackState);
+            for (int i = 0; i < length; i += 16) {
+                TrackPropagator.onRailAdded(level, new BlockPos(startX + i, trackY, trackZ), trackState);
+            }
+            TrackPropagator.onRailAdded(level, new BlockPos(startX + length - 1, trackY, trackZ), trackState);
+
+            // Extend catenary from nearest existing holder <= startX
+            int anchorX = ((startX - 5) / 40) * 40 + 5;
+            List<BlockPos> holders = new ArrayList<>();
+            BlockPos anchorPos = new BlockPos(anchorX, holderY, trackZ);
+            if (!level.getBlockState(anchorPos).is(rawHolder)) {
+                placeCatenaryMast(level, sd, holderState, anchorPos, trackY, trackZ, null);
+            }
+            holders.add(anchorPos);
+            for (int x = anchorX + 40; x <= startX + length - 10; x += 40) {
+                BlockPos hp = new BlockPos(x, holderY, trackZ);
+                placeCatenaryMast(level, sd, holderState, hp, trackY, trackZ, null);
+                holders.add(hp);
+            }
+            totalSpans += connectCatenaryChain(sd, holders);
+        }
+
+        sd.setDirty();
+        sd.wireSimulationState.reloadLazyConnections();
+        return "Extended 3 parallel ungen-halo corridors (z=-10,+10,+30) from x=" + startX + " to x=" + (startX + length)
+                + " (+" + totalSpans + " catenary spans; lateral +/-12 chunk halo kept ungenerated)";
+    }
+
+    private static void placeCatenaryMast(
+            ServerLevel level,
+            InfrastructureSavedData sd,
+            BlockState holderState,
+            BlockPos holderPos,
+            int trackY,
+            int trackZ,
+            @Nullable Block markerBlock
+    ) {
+        level.setBlock(holderPos, holderState, Block.UPDATE_ALL);
+        sd.registerOrUpdateNodes(holderPos, List.of(0));
+        int mastZ = trackZ + 4;
+        BlockState mast = Blocks.DEEPSLATE_BRICK_WALL.defaultBlockState();
+        BlockState arm = Blocks.IRON_BARS.defaultBlockState();
+        BlockPos fnd = new BlockPos(holderPos.getX(), trackY - 1, mastZ);
+        if (!level.getBlockState(fnd).isSolidRender(level, fnd)) {
+            level.setBlock(fnd, Blocks.SMOOTH_STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
+        }
+        for (int y = trackY; y <= holderPos.getY() + 1; y++) {
+            BlockPos p = new BlockPos(holderPos.getX(), y, mastZ);
+            level.setBlock(p, (y == trackY && markerBlock != null) ? markerBlock.defaultBlockState() : mast, Block.UPDATE_CLIENTS);
+        }
+        for (int z = Math.min(holderPos.getZ(), mastZ); z < Math.max(holderPos.getZ(), mastZ); z++) {
+            level.setBlock(new BlockPos(holderPos.getX(), holderPos.getY() + 1, z), arm, Block.UPDATE_CLIENTS);
+        }
+    }
+
+    private static int connectCatenaryChain(InfrastructureSavedData sd, List<BlockPos> holders) {
+        Set<CatenaryConnection> existing = sd.getAllCatenaryConnections();
+        int spans = 0;
+        for (int i = 0; i < holders.size() - 1; i++) {
+            BlockPos a = holders.get(i);
+            BlockPos b = holders.get(i + 1);
+            if (!existing.contains(new CatenaryConnection(a, b)) && !existing.contains(new CatenaryConnection(b, a))) {
+                sd.connectCatenary(a, b);
+            }
+            spans++;
+        }
+        return spans;
     }
 
     /**
