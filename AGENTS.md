@@ -10,6 +10,7 @@
   - Completed Phase 0B Summary: `docs/phase0b_verification_summary.md`
   - Completed Phase 1 Summary: `docs/phase1_verification_summary.md`
   - Phase 1 Clearance Report (`1B-T4`): `docs/phase1_clearance_report.md`
+  - Completed Phase 2 Summary: `docs/phase2_verification_summary.md`
   - Dependency Lock: `deps-lock.json`
 
 ## Immutable Guardrails (NEVER VIOLATE)
