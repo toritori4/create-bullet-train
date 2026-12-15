@@ -270,10 +270,15 @@ public final class Phase2bWorldBuilder {
             for (int x = startX; x < startX + length; x++) {
                 BlockPos tp = new BlockPos(x, trackY, trackZ);
                 BlockPos bp = new BlockPos(x, trackY - 1, trackZ);
-                if (!level.getBlockState(bp).isSolidRender(level, bp)) {
-                    level.setBlock(bp, ballast, Block.UPDATE_CLIENTS);
+                var chunk = level.getChunk(x >> 4, cz);
+                if (!chunk.getBlockState(bp).isSolidRender(level, bp)) {
+                    chunk.setBlockState(bp, ballast, false);
                 }
-                level.setBlock(tp, trackState, Block.UPDATE_ALL);
+                // Place track directly into chunk without invoking TrackBlock#onPlace (which would
+                // enqueue 60,000 deferred LevelTicks TrackBlock#tick bombs on unloaded/non-ticking chunks).
+                // Explicit TrackPropagator.onRailAdded below registers the full track into TrackGraph offline.
+                chunk.setBlockState(tp, trackState, false);
+                chunk.setUnsaved(true);
             }
             // Connect cleanly to existing western track at startX - 1
             TrackPropagator.onRailAdded(level, new BlockPos(startX - 1, trackY, trackZ), trackState);
