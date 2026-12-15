@@ -89,6 +89,7 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             int busTieCouplerIndex,
             boolean[] carRailed,
             boolean[] carOnSlabTrack,
+            int[] carMotorCounts,
             boolean[] couplerClosed,
             boolean tieBreakerClosed,
             boolean anyBreakStage,
@@ -121,6 +122,8 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             boolean anyBreakStage,
             List<PantoInjection> pantoInjections,
             boolean[] couplerClosed,
+            int[] carMotorCounts,
+            int injectedVirtualNodes,
             String primaryFeederId,
             boolean bridgingDetectedAtInject,
             double regenInjectedW
@@ -602,6 +605,29 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             connectedUnits = (unit0Connected ? 1 : 0) + (unit1Connected ? 1 : 0);
         }
 
+        // Compute per-car conducting HV bus connectivity and active connected motor count (Stage 3A §1.2)
+        int carCount = consist.carCount();
+        boolean[] currentCouplerClosed = new boolean[slot.couplers.length];
+        for (int k = 0; k < slot.couplers.length; k++) {
+            currentCouplerClosed[k] = slot.couplers[k].isHvBreakerClosed();
+        }
+        int[] compId = computeBusComponents(carCount, currentCouplerClosed);
+        Set<Integer> connectedComps = new HashSet<>();
+        for (PantoSnapshot ps : pantoSnaps) {
+            if (ps.connected() && ps.canonicalCarIndex() >= 0 && ps.canonicalCarIndex() < carCount) {
+                connectedComps.add(compId[ps.canonicalCarIndex()]);
+            }
+        }
+        List<Boolean> carUnitConnected = new ArrayList<>(carCount);
+        int activeConnectedMotors = 0;
+        for (int i = 0; i < carCount; i++) {
+            boolean conn = slot.breakerMode != HvBusCoupler.BreakerMode.OPEN && connectedComps.contains(compId[i]);
+            carUnitConnected.add(conn);
+            if (conn) {
+                activeConnectedMotors += canonicalCars.get(i).motorCount();
+            }
+        }
+
         boolean delayActive = slot.delayRemainingTicks > 0 || !slot.delayQueue.isEmpty();
         boolean wasEnergizedRecently = slot.everEnergized && (obsTick - slot.lastEnergizedTick <= 200L);
 
@@ -644,7 +670,9 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                 delayActive,
                 invalidatedThisTick,
                 wasEnergizedRecently,
-                primaryStep15
+                primaryStep15,
+                Collections.unmodifiableList(carUnitConnected),
+                activeConnectedMotors
         );
     }
 
@@ -1055,7 +1083,10 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                 safeToReportLive ? snap.regenInjectedW() : 0.0,
                 safeToReportLive ? snap.regenAcceptedW() : 0.0,
                 safeToReportLive ? snap.hvEnergizedUnits() : 0,
-                snap.ceeSolveMs() > 0.0 ? snap.ceeSolveMs() : latestDimSolveMs
+                snap.ceeSolveMs() > 0.0 ? snap.ceeSolveMs() : latestDimSolveMs,
+                valid ? snap.carUnitEnergized() : List.of(),
+                valid ? snap.activeEnergizedMotors() : 0,
+                snap.injectedVirtualNodes()
         );
     }
 
@@ -1098,6 +1129,7 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                 -1,
                 new boolean[]{true},
                 new boolean[]{false},
+                new int[]{1},
                 new boolean[0],
                 true,
                 isBreak,
@@ -1127,9 +1159,11 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
         int carCount = consist.carCount();
         boolean[] carRailed = new boolean[carCount];
         boolean[] carOnSlabTrack = new boolean[carCount];
+        int[] carMotorCounts = new int[carCount];
         for (int i = 0; i < carCount; i++) {
             TrainConsistSnapshot.CarSnapshot carSnap = consist.canonicalCars().get(i);
             carRailed[i] = carSnap.railed();
+            carMotorCounts[i] = carSnap.motorCount();
             boolean slab = false;
             if (carSnap.train().car() != null && carSnap.train().car().carriage() != null) {
                 slab = ModTrackMaterials.isHighSpeedSlab(carSnap.train().car().carriage().trackMaterial());
@@ -1167,6 +1201,7 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                 slot.busTieCouplerIndex,
                 carRailed,
                 carOnSlabTrack,
+                carMotorCounts,
                 couplerClosed,
                 step15.tieBreakerClosed(),
                 step15.anySwitchingBreak(),
@@ -1188,6 +1223,7 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             int busTieCouplerIndex,
             boolean[] carRailed,
             boolean[] carOnSlabTrack,
+            int[] carMotorCounts,
             boolean[] couplerClosed,
             boolean tieBreakerClosed,
             boolean anyBreakStage,
@@ -1242,6 +1278,7 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                 busTieCouplerIndex,
                 carRailed,
                 carOnSlabTrack,
+                carMotorCounts,
                 couplerClosed,
                 tieBreakerClosed,
                 anyBreakStage,
@@ -1347,6 +1384,8 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                         intent.anyBreakStage(),
                         Collections.unmodifiableList(pantoInjections),
                         couplerClosed,
+                        intent.carMotorCounts(),
+                        0,
                         FeederTopologyIndex.FEEDER_NONE,
                         false,
                         0.0
@@ -1392,6 +1431,8 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                         false,
                         Collections.unmodifiableList(pantoInjections),
                         couplerClosed,
+                        intent.carMotorCounts(),
+                        0,
                         primaryFeeder,
                         true,
                         0.0
@@ -1401,12 +1442,19 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             slot.lastBridgingDetected = false;
 
             // 5. Ground every railed car in an active component + distribute traction load / regen source
+            //    proportionally across M-cars (traction_motor >= 1) in energized components ONLY (Stage 3A §1.2).
             int energizedCarCount = 0;
+            int energizedMotorTotal = 0;
+            int[] motorCounts = intent.carMotorCounts();
             for (int i = 0; i < carCount; i++) {
                 if (actuallyTappedComps.contains(compId[i])) {
                     energizedCarCount++;
+                    if (motorCounts != null && i < motorCounts.length && motorCounts[i] > 0) {
+                        energizedMotorTotal += motorCounts[i];
+                    }
                 }
             }
+            int injectedVirtualNodes = energizedCarCount * 2;
             energizedCarCount = Math.max(1, energizedCarCount);
 
             // Grounding conductance in Siemens (1.0 / R_ground):
@@ -1418,13 +1466,10 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                     ? Phase0bConfig.groundConductanceSiemens()
                     : (1.0 / Math.max(0.005, Phase1Config.standardTrackGroundResistanceOhm()));
 
-            boolean useRegen = intent.regenInjectedW() > 0.0 && Math.abs(intent.regenCurrentA()) > 1.0e-6;
-            double rCarLoad = Math.max(
-                    Phase0bConfig.minLoadResistanceOhm(),
-                    intent.loadResistanceOhm() * energizedCarCount
-            );
-            double rCarRegenSrc = Math.max(1.0, intent.regenSourceResistanceOhm() * energizedCarCount);
-            double iCarRegen = intent.regenCurrentA() / energizedCarCount;
+            boolean useRegen = energizedMotorTotal > 0
+                    && intent.regenInjectedW() > 0.0
+                    && Math.abs(intent.regenCurrentA()) > 1.0e-6;
+            double idleAuxR = Phase0bConfig.idleAuxResistanceOhm();
 
             for (int i = 0; i < carCount; i++) {
                 if (!actuallyTappedComps.contains(compId[i])) {
@@ -1438,11 +1483,25 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                     // Fallback weak reference if a single car momentarily reports unrailed while energized
                     builder.ground(cn.groundNode(), 1.0e-3);
                 }
-                if (useRegen) {
-                    ElectricalProperties nortonSource = new ElectricalProperties(rCarRegenSrc, 0.0, iCarRegen);
-                    builder.connect(cn.groundNode(), cn.busNode(), nortonSource);
+
+                int carMotors = (motorCounts != null && i < motorCounts.length) ? motorCounts[i] : 0;
+                if (energizedMotorTotal > 0 && carMotors > 0) {
+                    double share = (double) carMotors / (double) energizedMotorTotal;
+                    if (useRegen) {
+                        double rCarRegenSrc = Math.max(1.0, intent.regenSourceResistanceOhm() / share);
+                        double iCarRegen = intent.regenCurrentA() * share;
+                        ElectricalProperties nortonSource = new ElectricalProperties(rCarRegenSrc, 0.0, iCarRegen);
+                        builder.connect(cn.groundNode(), cn.busNode(), nortonSource);
+                    } else {
+                        double rCarLoad = Math.max(
+                                Phase0bConfig.minLoadResistanceOhm(),
+                                intent.loadResistanceOhm() / share
+                        );
+                        builder.connect(cn.groundNode(), cn.busNode(), ElectricalProperties.resistor(rCarLoad));
+                    }
                 } else {
-                    builder.connect(cn.groundNode(), cn.busNode(), ElectricalProperties.resistor(rCarLoad));
+                    // Trailer car (or pure-T energized unit): bus continuity + rail return + high-Z bleed only (0 traction/regen)
+                    builder.connect(cn.groundNode(), cn.busNode(), ElectricalProperties.resistor(idleAuxR * energizedCarCount));
                 }
             }
 
@@ -1457,9 +1516,11 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                     intent.anyBreakStage(),
                     Collections.unmodifiableList(pantoInjections),
                     couplerClosed,
+                    motorCounts,
+                    injectedVirtualNodes,
                     primaryFeeder,
                     false,
-                    intent.regenInjectedW()
+                    useRegen ? intent.regenInjectedW() : 0.0
             );
         }
     }
@@ -1550,6 +1611,8 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             boolean unit0Energized = false;
             boolean unit1Energized = false;
             double minOpV = Phase0bConfig.minOperatingVoltageV();
+            int[] compId = computeBusComponents(inj.carCount(), inj.couplerClosed());
+            Set<Integer> energizedComps = new HashSet<>();
 
             if (inj.anyConnected() && !bridging) {
                 for (PantoInjection pi : inj.pantoInjections()) {
@@ -1581,6 +1644,7 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                     }
 
                     if (magV >= minOpV) {
+                        energizedComps.add(compId[pi.canonicalCarIdx()]);
                         if (tieIdx >= 0 && pi.canonicalCarIdx() > tieIdx) {
                             unit1Energized = true;
                         } else {
@@ -1592,6 +1656,17 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
 
             if (!Double.isFinite(minMagVoltageV)) {
                 worstSignedVoltageV = 0.0;
+            }
+
+            List<Boolean> carUnitEnergized = new ArrayList<>(inj.carCount());
+            int activeEnergizedMotors = 0;
+            int[] injMotors = inj.carMotorCounts();
+            for (int i = 0; i < inj.carCount(); i++) {
+                boolean carEn = !bridging && energizedComps.contains(compId[i]);
+                carUnitEnergized.add(carEn);
+                if (carEn && injMotors != null && i < injMotors.length && injMotors[i] > 0) {
+                    activeEnergizedMotors += injMotors[i];
+                }
             }
 
             int hvEnergizedUnits;
@@ -1622,7 +1697,10 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                     inj.regenInjectedW(),
                     totalRegenAcceptedW,
                     hvEnergizedUnits,
-                    ceeSolveMs
+                    ceeSolveMs,
+                    Collections.unmodifiableList(carUnitEnergized),
+                    activeEnergizedMotors,
+                    inj.injectedVirtualNodes()
             );
 
             publishWithOptionalDelay(slot, snap, currentTick);
@@ -1795,7 +1873,10 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                 base.regenInjectedW(),
                 base.regenAcceptedW(),
                 base.hvEnergizedUnits(),
-                base.ceeSolveMs()
+                base.ceeSolveMs(),
+                base.carUnitEnergized(),
+                base.activeEnergizedMotors(),
+                base.injectedVirtualNodes()
         );
     }
 
@@ -1819,6 +1900,22 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                     new AttachedNode(baseId + 1, OWNER_BUS)
             );
         });
+    }
+
+    @Override
+    public void bypassNonElectrifiedConsist(ServerLevel level, UUID consistId) {
+        TrainCircuitSlot slot = slots.remove(consistId);
+        if (slot == null) {
+            return;
+        }
+        InfrastructureSavedData sd = InfrastructureSavedData.load(level);
+        CatenaryTapStrategy strategy = this.tapStrategy;
+        for (PantoSlot p : slot.pantoSlots) {
+            strategy.disconnect(p.tapState, sd);
+            strategy.cleanup(p.tapState);
+            sweepSensor.removeTrain(p.carTrainId);
+        }
+        sweepSensor.removeTrain(consistId);
     }
 
     @Override

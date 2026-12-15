@@ -53,6 +53,24 @@
       }
     ]
   },
+  "vvvf.blower": {
+    "sounds": [
+      {
+        "name": "bullet_train:vvvf/blower_aero",
+        "attenuation_distance": 48,
+        "stream": false
+      }
+    ]
+  },
+  "vvvf.aero_wind": {
+    "sounds": [
+      {
+        "name": "bullet_train:vvvf/blower_aero",
+        "attenuation_distance": 64,
+        "stream": false
+      }
+    ]
+  },
   "vvvf.tunnel_rumble": {
     "sounds": [
       {

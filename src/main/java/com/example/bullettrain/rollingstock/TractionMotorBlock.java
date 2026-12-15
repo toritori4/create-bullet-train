@@ -1,0 +1,51 @@
+package com.example.bullettrain.rollingstock;
+
+import com.example.bullettrain.registry.ModBlockEntities;
+import javax.annotation.Nullable;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.HorizontalDirectionalBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.StateDefinition;
+
+/**
+ * High-speed EMU traction motor block ({@code bullet_train:traction_motor}, Phase 3 Stage 3A §1.1).
+ *
+ * <p>Compact {@code 1x1x1} full cube mountable underfloor or inside equipment bays on both {@code 3x3}
+ * and {@code 5x5} carriage cross-sections. Presence of {@code >= 1} traction motor on a consist selects
+ * {@code ELECTRIFIED_EMU} mode with MT-ratio power scaling and M-car-only 3D VVVF inverter/gear audio;
+ * consists with {@code 0} traction motors run in {@code NON_ELECTRIFIED} external-drive mode.
+ * Never mutates {@link BlockState} during motion.
+ */
+public class TractionMotorBlock extends HorizontalDirectionalBlock implements EntityBlock {
+
+    public TractionMotorBlock(Properties properties) {
+        super(properties);
+        this.registerDefaultState(this.stateDefinition.any().setValue(FACING, Direction.NORTH));
+    }
+
+    @Override
+    protected com.mojang.serialization.MapCodec<? extends HorizontalDirectionalBlock> codec() {
+        return simpleCodec(TractionMotorBlock::new);
+    }
+
+    @Override
+    protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
+        builder.add(FACING);
+    }
+
+    @Override
+    public BlockState getStateForPlacement(BlockPlaceContext context) {
+        return this.defaultBlockState().setValue(FACING, context.getHorizontalDirection().getOpposite());
+    }
+
+    @Nullable
+    @Override
+    public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+        return ModBlockEntities.TRACTION_MOTOR.get().create(pos, state);
+    }
+}

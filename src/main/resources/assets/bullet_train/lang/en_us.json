@@ -4,6 +4,8 @@
   "block.bullet_train.high_speed_bogey": "High-Speed Train Bogey",
   "block.bullet_train.passive_tilting_bogey": "Passive Tilting Train Bogey",
   "block.bullet_train.active_tilting_bogey": "Active Lookahead Tilting Bogey",
+  "block.bullet_train.pantograph": "Roof Pantograph (CEE Collector)",
+  "block.bullet_train.traction_motor": "High-Speed Traction Motor (M-Car)",
   "block.bullet_train.bogey_pantograph": "Bogey-Linked Roof Pantograph",
   "block.bullet_train.train_computer": "Train Computer (ATC/ATO)",
   "block.bullet_train.compact_ups": "Compact Backup UPS",

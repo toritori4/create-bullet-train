@@ -1,0 +1,8 @@
+{
+  "variants": {
+    "facing=north": { "model": "minecraft:block/iron_trapdoor_bottom" },
+    "facing=south": { "model": "minecraft:block/iron_trapdoor_bottom", "y": 180 },
+    "facing=west":  { "model": "minecraft:block/iron_trapdoor_bottom", "y": 270 },
+    "facing=east":  { "model": "minecraft:block/iron_trapdoor_bottom", "y": 90 }
+  }
+}

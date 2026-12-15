@@ -1,8 +1,8 @@
 package com.example.bullettrain.client.visual;
 
 import com.example.bullettrain.network.ClientCarriageVisualCache;
-import com.example.bullettrain.rollingstock.BogeyPantographBlock;
-import com.example.bullettrain.rollingstock.BogeyPantographBlockEntity;
+import com.example.bullettrain.rollingstock.PantographBlockEntity;
+import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import dev.engine_room.flywheel.api.instance.Instance;
 import dev.engine_room.flywheel.api.visual.DynamicVisual;
 import dev.engine_room.flywheel.api.visualization.VisualizationContext;
@@ -27,7 +27,7 @@ import org.joml.Quaternionf;
  * <p>Applies the exact inverse of the parent {@link ClientSubLevel}'s visual cant+tilt roll so the pantograph
  * collector pan stays strictly horizontal and centered over the catenary wire even while the carbody tilts.
  */
-public final class BogeyPantographVisual extends AbstractBlockEntityVisual<BogeyPantographBlockEntity>
+public final class BogeyPantographVisual<T extends PantographBlockEntity> extends AbstractBlockEntityVisual<T>
         implements SimpleDynamicVisual {
 
     private final TransformedInstance baseFrame;
@@ -35,7 +35,7 @@ public final class BogeyPantographVisual extends AbstractBlockEntityVisual<Bogey
     private final TransformedInstance upperArm;
     private final TransformedInstance collectorPan;
 
-    public BogeyPantographVisual(VisualizationContext ctx, BogeyPantographBlockEntity blockEntity, float partialTick) {
+    public BogeyPantographVisual(VisualizationContext ctx, T blockEntity, float partialTick) {
         super(ctx, blockEntity, partialTick);
         this.baseFrame = instancerProvider()
                 .instancer(InstanceTypes.TRANSFORMED, Models.block(Blocks.IRON_TRAPDOOR.defaultBlockState()))
@@ -101,8 +101,8 @@ public final class BogeyPantographVisual extends AbstractBlockEntityVisual<Bogey
             }
         }
 
-        Direction facing = blockState.hasProperty(BogeyPantographBlock.FACING)
-                ? blockState.getValue(BogeyPantographBlock.FACING)
+        Direction facing = blockState.hasProperty(HorizontalDirectionalBlock.FACING)
+                ? blockState.getValue(HorizontalDirectionalBlock.FACING)
                 : Direction.NORTH;
         float yawRad = (float) Math.toRadians(-facing.toYRot());
         float panHeight = raised ? 1.45f : 0.35f;

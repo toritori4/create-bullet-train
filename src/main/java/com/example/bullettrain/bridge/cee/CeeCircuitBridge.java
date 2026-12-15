@@ -94,8 +94,50 @@ public interface CeeCircuitBridge {
             boolean delayFaultActive,
             boolean invalidatedThisTick,
             boolean wasEnergizedRecently,
-            Step15Observation primaryStep15
+            Step15Observation primaryStep15,
+            List<Boolean> carUnitConnected,
+            int activeConnectedMotors
     ) {
+        public ConsistStep15Observation(
+                long circuitGen,
+                HvBusCoupler.BreakerMode breakerMode,
+                boolean tieBreakerClosed,
+                boolean controlLinkActive,
+                List<PantoSnapshot> pantographs,
+                int connectedUnitCount,
+                boolean anyPantoConnected,
+                boolean anySwitchingBreak,
+                boolean anyConnecting,
+                int maxConnectingTicks,
+                boolean bridgingDetected,
+                boolean forceDisconnectActive,
+                boolean delayFaultActive,
+                boolean invalidatedThisTick,
+                boolean wasEnergizedRecently,
+                Step15Observation primaryStep15
+        ) {
+            this(
+                    circuitGen,
+                    breakerMode,
+                    tieBreakerClosed,
+                    controlLinkActive,
+                    pantographs,
+                    connectedUnitCount,
+                    anyPantoConnected,
+                    anySwitchingBreak,
+                    anyConnecting,
+                    maxConnectingTicks,
+                    bridgingDetected,
+                    forceDisconnectActive,
+                    delayFaultActive,
+                    invalidatedThisTick,
+                    wasEnergizedRecently,
+                    primaryStep15,
+                    List.of(),
+                    0
+            );
+        }
+
         public PantoSnapshot panto1() {
             return pantographs.isEmpty() ? PantoSnapshot.ABSENT : pantographs.get(0);
         }
@@ -124,8 +166,50 @@ public interface CeeCircuitBridge {
             double regenInjectedW,
             double regenAcceptedW,
             int hvEnergizedUnits,
-            double ceeSolveMs
+            double ceeSolveMs,
+            List<Boolean> carUnitEnergized,
+            int activeEnergizedMotors,
+            int injectedVirtualNodes
     ) {
+        public SolvedCircuitSnapshot(
+                long circuitGen,
+                long enqueuedTick,
+                long solvedTick,
+                int solverLatencyTicks,
+                String feederId,
+                boolean connectedInCircuit,
+                boolean bridgingDetected,
+                double signedWireVoltageV,
+                double drawnCurrentA,
+                double maxPantoCurrentA,
+                double drawnPowerW,
+                double regenInjectedW,
+                double regenAcceptedW,
+                int hvEnergizedUnits,
+                double ceeSolveMs
+        ) {
+            this(
+                    circuitGen,
+                    enqueuedTick,
+                    solvedTick,
+                    solverLatencyTicks,
+                    feederId,
+                    connectedInCircuit,
+                    bridgingDetected,
+                    signedWireVoltageV,
+                    drawnCurrentA,
+                    maxPantoCurrentA,
+                    drawnPowerW,
+                    regenInjectedW,
+                    regenAcceptedW,
+                    hvEnergizedUnits,
+                    ceeSolveMs,
+                    List.of(),
+                    0,
+                    0
+            );
+        }
+
         public SolvedCircuitSnapshot(
                 long circuitGen,
                 long enqueuedTick,
@@ -156,7 +240,10 @@ public interface CeeCircuitBridge {
                     regenInjectedW,
                     regenAcceptedW,
                     connectedInCircuit ? 1 : 0,
-                    ceeSolveMs
+                    ceeSolveMs,
+                    List.of(),
+                    0,
+                    0
             );
         }
 
@@ -186,8 +273,56 @@ public interface CeeCircuitBridge {
             double regenInjectedW,
             double regenAcceptedW,
             int hvEnergizedUnits,
-            double ceeSolveMs
+            double ceeSolveMs,
+            List<Boolean> carUnitEnergized,
+            int activeEnergizedMotors,
+            int injectedVirtualNodes
     ) {
+        public Phase4aEvaluation(
+                long resultGen,
+                int resultAgeTicks,
+                boolean resultValid,
+                boolean ttlExpired,
+                boolean genMismatch,
+                boolean underVoltage,
+                boolean bridgingDetected,
+                long mainThreadWaitNs,
+                int solverLatencyTicks,
+                double wireVoltageV,
+                double signedWireVoltageV,
+                double drawnCurrentA,
+                double maxPantoCurrentA,
+                double drawnPowerW,
+                double regenInjectedW,
+                double regenAcceptedW,
+                int hvEnergizedUnits,
+                double ceeSolveMs
+        ) {
+            this(
+                    resultGen,
+                    resultAgeTicks,
+                    resultValid,
+                    ttlExpired,
+                    genMismatch,
+                    underVoltage,
+                    bridgingDetected,
+                    mainThreadWaitNs,
+                    solverLatencyTicks,
+                    wireVoltageV,
+                    signedWireVoltageV,
+                    drawnCurrentA,
+                    maxPantoCurrentA,
+                    drawnPowerW,
+                    regenInjectedW,
+                    regenAcceptedW,
+                    hvEnergizedUnits,
+                    ceeSolveMs,
+                    List.of(),
+                    0,
+                    0
+            );
+        }
+
         public Phase4aEvaluation(
                 long resultGen,
                 int resultAgeTicks,
@@ -224,8 +359,19 @@ public interface CeeCircuitBridge {
                     regenInjectedW,
                     regenAcceptedW,
                     resultValid ? 1 : 0,
-                    ceeSolveMs
+                    ceeSolveMs,
+                    List.of(),
+                    0,
+                    0
             );
+        }
+
+        public boolean isCarEnergized(int canonicalCarIndex) {
+            return resultValid
+                    && !bridgingDetected
+                    && canonicalCarIndex >= 0
+                    && canonicalCarIndex < carUnitEnergized.size()
+                    && Boolean.TRUE.equals(carUnitEnergized.get(canonicalCarIndex));
         }
     }
 
@@ -320,6 +466,12 @@ public interface CeeCircuitBridge {
     boolean isDelayFaultActive(UUID trainId);
 
     boolean isForceDisconnectActive(UUID trainId);
+
+    /**
+     * Phase 3 Stage 3A: Immediately cleans up any stale CEE taps/nodes for a {@code NON_ELECTRIFIED}
+     * consist ({@code totalTractionMotors == 0}) so zero virtual nodes are injected into CEE.
+     */
+    void bypassNonElectrifiedConsist(ServerLevel level, UUID consistId);
 
     void removeTrain(UUID trainId);
 

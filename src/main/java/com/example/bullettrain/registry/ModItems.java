@@ -42,6 +42,16 @@ public final class ModItems {
             ModBlocks.BOGEY_PANTOGRAPH
     );
 
+    public static final DeferredItem<BlockItem> PANTOGRAPH = ITEMS.registerSimpleBlockItem(
+            "pantograph",
+            ModBlocks.PANTOGRAPH
+    );
+
+    public static final DeferredItem<BlockItem> TRACTION_MOTOR = ITEMS.registerSimpleBlockItem(
+            "traction_motor",
+            ModBlocks.TRACTION_MOTOR
+    );
+
     public static final DeferredItem<BlockItem> TRAIN_COMPUTER = ITEMS.registerSimpleBlockItem(
             "train_computer",
             ModBlocks.TRAIN_COMPUTER

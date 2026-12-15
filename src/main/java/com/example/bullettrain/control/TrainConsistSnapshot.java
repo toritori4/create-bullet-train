@@ -2,6 +2,10 @@ package com.example.bullettrain.control;
 
 import com.example.bullettrain.bridge.loconautics.TrainPhysicsBridge;
 import com.example.bullettrain.config.Phase1Config;
+import com.example.bullettrain.config.Phase3Config;
+import com.example.bullettrain.rollingstock.PantographBlockEntity;
+import com.example.bullettrain.rollingstock.TractionMotorBlockEntity;
+import com.lycoris.loconautics.common.sable.SubLevelBlocks;
 import com.lycoris.loconautics.trainphysics.SableTrain;
 import com.lycoris.loconautics.trainphysics.TrainConsist;
 import com.lycoris.loconautics.trainphysics.drive.SableTrainDriver;
@@ -16,29 +20,32 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nullable;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import org.joml.Vector3d;
 
 /**
  * Immutable per-tick snapshot of a coupled Loconautics consist discovered strictly via verified public APIs:
  * {@link TrainConsist#orderedChainThisTick(ServerLevel, UUID)}, {@link ConsistNose#of(SableTrain)},
- * {@link SableTrainRegistry#bySubLevel(UUID)}, and {@link GhostWheelBodies#wheelBodiesOf(UUID)}
- * (Phase 1 Probe Report §1.2).
+ * {@link SableTrainRegistry#bySubLevel(UUID)}, {@link GhostWheelBodies#wheelBodiesOf(UUID)}, and
+ * {@link SubLevelBlocks#blockEntities(dev.ryanhcode.sable.sublevel.SubLevel)} (Phase 1 Probe Report §1.2,
+ * Phase 3 Stage 3A Probe Report §1.2).
  *
- * <p>Provides TWO consistent views:
- * <ul>
- *   <li>{@link #cars()}: strictly ordered Front (lead car, index {@code 0}) -&gt; Rear (tail car, index {@code N-1})
- *       along the active travel direction.</li>
- *   <li>{@link #canonicalCars()}: direction-invariant physical chain order ({@code first.trainId <= last.trainId})
- *       used for stable topology fingerprinting, pantograph car assignment (Car 2 / Car 5), and {@code HvBusCoupler}
- *       indexing without spurious generation bumps on standstill direction reversal.</li>
- * </ul>
+ * <p>Performs O(1) reference-cached auto-detection of physical {@code bullet_train:traction_motor}
+ * ({@link TractionMotorBlockEntity}) and {@code bullet_train:pantograph} / {@code bullet_train:bogey_pantograph}
+ * ({@link PantographBlockEntity}) blocks with zero chunk scans during motion, automatically selecting
+ * {@link PropulsionMode#ELECTRIFIED_EMU} ({@code totalTractionMotors >= 1}) vs
+ * {@link PropulsionMode#NON_ELECTRIFIED} ({@code totalTractionMotors == 0}).
  */
 public record TrainConsistSnapshot(
         UUID consistId,
@@ -53,8 +60,86 @@ public record TrainConsistSnapshot(
         List<BoundingBox3dc> allCarWorldBoxes,
         List<Integer> pantographCanonicalIndices,
         int busTieCouplerIndex,
-        String topologyFingerprint
+        String topologyFingerprint,
+        PropulsionMode propulsionMode,
+        int totalTractionMotors,
+        int totalPantographs,
+        int motorCarCount,
+        int trailerCarCount,
+        boolean virtualEquipmentActive
 ) {
+
+    public enum PropulsionMode {
+        NON_ELECTRIFIED,
+        ELECTRIFIED_EMU;
+
+        public String wireName() {
+            return name();
+        }
+    }
+
+    /**
+     * Optional debug-only virtual equipment override for regression testing on unequipped legacy consists.
+     * Physical block auto-detection is strictly authoritative whenever no override is registered.
+     */
+    public record VirtualEquipmentOverride(
+            List<Integer> motorCanonicalIndices,
+            List<Integer> pantoCanonicalIndices
+    ) {
+    }
+
+    private record CachedCarEquipment(
+            List<BlockEntity> beListRef,
+            int motorCount,
+            int pantographCount,
+            float motorOffsetX,
+            float motorOffsetY,
+            float motorOffsetZ
+    ) {
+        static final CachedCarEquipment EMPTY = new CachedCarEquipment(List.of(), 0, 0, 0.0f, 0.0f, 0.0f);
+    }
+
+    private static final Map<UUID, CachedCarEquipment> CAR_EQUIPMENT_CACHE = new ConcurrentHashMap<>();
+    private static final Map<UUID, VirtualEquipmentOverride> VIRTUAL_OVERRIDES = new ConcurrentHashMap<>();
+    private static final AtomicLong EQUIPMENT_SCAN_COUNT = new AtomicLong(0L);
+
+    public TrainConsistSnapshot(
+            UUID consistId,
+            ResourceKey<Level> dimension,
+            List<CarSnapshot> cars,
+            List<CarSnapshot> canonicalCars,
+            double totalMass,
+            double consistLengthBlocks,
+            boolean anyDerailed,
+            boolean allRailed,
+            boolean controlLinkIntact,
+            List<BoundingBox3dc> allCarWorldBoxes,
+            List<Integer> pantographCanonicalIndices,
+            int busTieCouplerIndex,
+            String topologyFingerprint
+    ) {
+        this(
+                consistId,
+                dimension,
+                cars,
+                canonicalCars,
+                totalMass,
+                consistLengthBlocks,
+                anyDerailed,
+                allRailed,
+                controlLinkIntact,
+                allCarWorldBoxes,
+                pantographCanonicalIndices,
+                busTieCouplerIndex,
+                topologyFingerprint,
+                PropulsionMode.ELECTRIFIED_EMU,
+                Math.max(1, canonicalCars.size()),
+                pantographCanonicalIndices.size(),
+                canonicalCars.size(),
+                0,
+                true
+        );
+    }
 
     public record CarSnapshot(
             int travelOrderIndex,
@@ -68,8 +153,83 @@ public record TrainConsistSnapshot(
             boolean railed,
             boolean hasPantograph,
             @Nullable BoundingBox3dc worldBox,
-            List<UUID> wheelSubLevelIds
+            List<UUID> wheelSubLevelIds,
+            int motorCount,
+            int pantographCount,
+            float motorOffsetX,
+            float motorOffsetY,
+            float motorOffsetZ
     ) {
+        public CarSnapshot(
+                int travelOrderIndex,
+                int canonicalIndex,
+                UUID trainId,
+                UUID subLevelId,
+                int runtimeId,
+                SableTrain train,
+                @Nullable ServerSubLevel subLevel,
+                double totalCarMass,
+                boolean railed,
+                boolean hasPantograph,
+                @Nullable BoundingBox3dc worldBox,
+                List<UUID> wheelSubLevelIds
+        ) {
+            this(
+                    travelOrderIndex,
+                    canonicalIndex,
+                    trainId,
+                    subLevelId,
+                    runtimeId,
+                    train,
+                    subLevel,
+                    totalCarMass,
+                    railed,
+                    hasPantograph,
+                    worldBox,
+                    wheelSubLevelIds,
+                    1,
+                    hasPantograph ? 1 : 0,
+                    0.0f,
+                    0.0f,
+                    0.0f
+            );
+        }
+
+        public boolean hasTractionMotor() {
+            return motorCount > 0;
+        }
+    }
+
+    public static void setVirtualEquipmentOverride(UUID consistId, @Nullable VirtualEquipmentOverride override) {
+        if (override == null) {
+            VIRTUAL_OVERRIDES.remove(consistId);
+        } else {
+            VIRTUAL_OVERRIDES.put(consistId, override);
+        }
+    }
+
+    @Nullable
+    public static VirtualEquipmentOverride getVirtualEquipmentOverride(UUID consistId) {
+        return VIRTUAL_OVERRIDES.get(consistId);
+    }
+
+    public static void clearEquipmentCaches() {
+        CAR_EQUIPMENT_CACHE.clear();
+        VIRTUAL_OVERRIDES.clear();
+    }
+
+    public static void invalidateCarEquipmentCache(UUID subLevelId) {
+        if (subLevelId != null) {
+            CAR_EQUIPMENT_CACHE.remove(subLevelId);
+        }
+    }
+
+    public static long getEquipmentScanCount() {
+        return EQUIPMENT_SCAN_COUNT.get();
+    }
+
+    public static void resetEquipmentScanCount() {
+        EQUIPMENT_SCAN_COUNT.set(0L);
     }
 
     public CarSnapshot leadCar() {
@@ -88,12 +248,30 @@ public record TrainConsistSnapshot(
         return cars.size() > 1;
     }
 
+    public boolean isElectrifiedEmu() {
+        return propulsionMode == PropulsionMode.ELECTRIFIED_EMU;
+    }
+
+    public boolean isNonElectrified() {
+        return propulsionMode == PropulsionMode.NON_ELECTRIFIED;
+    }
+
     public List<UUID> allTrainIds() {
         List<UUID> ids = new ArrayList<>(canonicalCars.size());
         for (CarSnapshot car : canonicalCars) {
             ids.add(car.trainId());
         }
         return ids;
+    }
+
+    @Nullable
+    public CarSnapshot findCarBySubLevelId(UUID subLevelId) {
+        for (CarSnapshot car : canonicalCars) {
+            if (car.subLevelId().equals(subLevelId)) {
+                return car;
+            }
+        }
+        return null;
     }
 
     /**
@@ -114,7 +292,6 @@ public record TrainConsistSnapshot(
         if (candidates.isEmpty()) {
             return List.of();
         }
-        // Deterministic iteration order
         candidates.sort(Comparator.comparing(SableTrain::id));
 
         Set<UUID> visitedSubLevels = new HashSet<>();
@@ -142,7 +319,6 @@ public record TrainConsistSnapshot(
                 memberSubIds.add(0, seedSubId);
             }
 
-            // Also absorb any coupled cars missed if branching occurred in orderedChain (defensive)
             Set<UUID> connected = TrainConsist.connectedThisTick(level, seedSubId);
             if (connected != null && connected.size() > memberSubIds.size()) {
                 List<UUID> extras = new ArrayList<>();
@@ -170,6 +346,55 @@ public record TrainConsistSnapshot(
         return consists;
     }
 
+    /**
+     * O(1) reference-cached per-car scan of {@link TractionMotorBlockEntity} and {@link PantographBlockEntity}
+     * via Loconautics {@link SubLevelBlocks#blockEntities(dev.ryanhcode.sable.sublevel.SubLevel)}.
+     * Because Loconautics returns the exact same unmodifiable {@link List} instance until a BlockEntity is added
+     * or removed, moving consists perform strictly 1 pointer comparison and 0 full scans.
+     */
+    private static CachedCarEquipment resolveCarEquipment(@Nullable ServerSubLevel sub) {
+        if (sub == null || sub.isRemoved()) {
+            return CachedCarEquipment.EMPTY;
+        }
+        UUID subId = sub.getUniqueId();
+        List<BlockEntity> allBes = SubLevelBlocks.blockEntities(sub);
+        CachedCarEquipment cached = CAR_EQUIPMENT_CACHE.get(subId);
+        if (cached != null && cached.beListRef == allBes) {
+            return cached;
+        }
+        EQUIPMENT_SCAN_COUNT.incrementAndGet();
+
+        int motors = 0;
+        int pantos = 0;
+        double sumMx = 0.0;
+        double sumMy = 0.0;
+        double sumMz = 0.0;
+        BlockPos center = sub.getPlot().getCenterBlock();
+
+        for (BlockEntity be : allBes) {
+            if (be == null || be.isRemoved()) {
+                continue;
+            }
+            if (be instanceof TractionMotorBlockEntity) {
+                motors++;
+                BlockPos bp = be.getBlockPos();
+                sumMx += (bp.getX() + 0.5) - center.getX();
+                sumMy += (bp.getY() + 0.5) - center.getY();
+                sumMz += (bp.getZ() + 0.5) - center.getZ();
+            } else if (be instanceof PantographBlockEntity) {
+                pantos++;
+            }
+        }
+
+        float offX = motors > 0 ? (float) (sumMx / motors) : 0.0f;
+        float offY = motors > 0 ? (float) (sumMy / motors) : 0.0f;
+        float offZ = motors > 0 ? (float) (sumMz / motors) : 0.0f;
+
+        CachedCarEquipment fresh = new CachedCarEquipment(allBes, motors, pantos, offX, offY, offZ);
+        CAR_EQUIPMENT_CACHE.put(subId, fresh);
+        return fresh;
+    }
+
     @Nullable
     private static TrainConsistSnapshot buildConsistSnapshot(
             ServerLevel level,
@@ -188,7 +413,6 @@ public record TrainConsistSnapshot(
             return null;
         }
 
-        // 1. Canonical consistId: smallest trainId in the consist (equals train.id() for single-car trains -> 100% Phase 0A/0B compatible)
         UUID consistId = chainTrains.get(0).id();
         for (SableTrain t : chainTrains) {
             if (t.id().compareTo(consistId) < 0) {
@@ -196,22 +420,96 @@ public record TrainConsistSnapshot(
             }
         }
 
-        // 2. Canonical direction-invariant physical order: orient chain so first.id() <= last.id()
         List<SableTrain> canonicalOrder = new ArrayList<>(chainTrains);
         if (canonicalOrder.size() > 1
                 && canonicalOrder.get(0).id().compareTo(canonicalOrder.get(canonicalOrder.size() - 1).id()) > 0) {
             Collections.reverse(canonicalOrder);
         }
 
-        // 3. Travel order (Front -> Rear) using ConsistNose.of + preferredTravelDir tie-breaker
         List<SableTrain> travelOrder = orientFrontToRear(container, canonicalOrder, consistId, preferredTravelDirs);
 
         int carCount = canonicalOrder.size();
-        List<Integer> pantoCanonicalIndices = Phase1Config.resolvePantographCarIndices(carCount);
-        Set<Integer> pantoSet = new HashSet<>(pantoCanonicalIndices);
         int busTieIndex = Phase1Config.resolveBusTieCouplerIndex(carCount);
 
-        // Build canonical CarSnapshots first so both lists share identical per-car metadata
+        ServerSubLevel[] canonicalSubs = new ServerSubLevel[carCount];
+        CachedCarEquipment[] physEquip = new CachedCarEquipment[carCount];
+        int physTotalMotors = 0;
+        int physTotalPantos = 0;
+        for (int cIdx = 0; cIdx < carCount; cIdx++) {
+            SableTrain carTrain = canonicalOrder.get(cIdx);
+            ServerSubLevel sub = container != null ? TrainPhysicsBridge.resolveSubLevel(container, carTrain) : null;
+            canonicalSubs[cIdx] = sub;
+            CachedCarEquipment eq = resolveCarEquipment(sub);
+            physEquip[cIdx] = eq;
+            physTotalMotors += eq.motorCount();
+            physTotalPantos += eq.pantographCount();
+        }
+
+        // Resolve authoritative motor & pantograph counts per canonical car
+        int[] carMotorCounts = new int[carCount];
+        int[] carPantoCounts = new int[carCount];
+        boolean virtualEquipmentActive = false;
+
+        VirtualEquipmentOverride virt = VIRTUAL_OVERRIDES.get(consistId);
+        if (virt != null) {
+            virtualEquipmentActive = true;
+            for (int mIdx : virt.motorCanonicalIndices()) {
+                if (mIdx >= 0 && mIdx < carCount) {
+                    carMotorCounts[mIdx]++;
+                }
+            }
+            for (int pIdx : virt.pantoCanonicalIndices()) {
+                if (pIdx >= 0 && pIdx < carCount) {
+                    carPantoCounts[pIdx]++;
+                }
+            }
+        } else if (!Phase3Config.enabled()
+                || (Phase3Config.allowVirtualLegacyEmuFallback() && physTotalMotors == 0 && physTotalPantos == 0)) {
+            virtualEquipmentActive = true;
+            List<Integer> legacyPantos = Phase1Config.resolvePantographCarIndices(carCount);
+            for (int pIdx : legacyPantos) {
+                if (pIdx >= 0 && pIdx < carCount) {
+                    carPantoCounts[pIdx] = 1;
+                }
+            }
+            if (carCount >= 6) {
+                // Default legacy 4M2T on Cars 2, 3, 4, 5 (0-based 1, 2, 3, 4)
+                carMotorCounts[1] = 1;
+                carMotorCounts[2] = 1;
+                carMotorCounts[3] = 1;
+                carMotorCounts[4] = 1;
+            } else {
+                for (int cIdx = 0; cIdx < carCount; cIdx++) {
+                    carMotorCounts[cIdx] = 1;
+                }
+            }
+        } else {
+            // Stage 3A default: strictly physical block auto-detection
+            for (int cIdx = 0; cIdx < carCount; cIdx++) {
+                carMotorCounts[cIdx] = physEquip[cIdx].motorCount();
+                carPantoCounts[cIdx] = physEquip[cIdx].pantographCount();
+            }
+        }
+
+        List<Integer> pantoCanonicalIndices = new ArrayList<>();
+        int totalTractionMotors = 0;
+        int totalPantographs = 0;
+        int motorCarCount = 0;
+        for (int cIdx = 0; cIdx < carCount; cIdx++) {
+            totalTractionMotors += carMotorCounts[cIdx];
+            totalPantographs += carPantoCounts[cIdx];
+            if (carMotorCounts[cIdx] > 0) {
+                motorCarCount++;
+            }
+            if (carPantoCounts[cIdx] > 0) {
+                pantoCanonicalIndices.add(cIdx);
+            }
+        }
+        int trailerCarCount = carCount - motorCarCount;
+        PropulsionMode propulsionMode = totalTractionMotors > 0
+                ? PropulsionMode.ELECTRIFIED_EMU
+                : PropulsionMode.NON_ELECTRIFIED;
+
         CarSnapshot[] byCanonicalIdx = new CarSnapshot[carCount];
         double totalMass = 0.0;
         boolean anyDerailed = false;
@@ -223,7 +521,7 @@ public record TrainConsistSnapshot(
         for (int cIdx = 0; cIdx < carCount; cIdx++) {
             SableTrain carTrain = canonicalOrder.get(cIdx);
             UUID subId = carTrain.car().subLevelId();
-            ServerSubLevel sub = container != null ? TrainPhysicsBridge.resolveSubLevel(container, carTrain) : null;
+            ServerSubLevel sub = canonicalSubs[cIdx];
             int runtimeId = sub != null ? sub.getRuntimeId() : -1;
             double carMass = TrainPhysicsBridge.resolveTotalTrainMass(container, sub);
             boolean railed = !carTrain.isDerailed() && !carTrain.isTrackless();
@@ -244,12 +542,18 @@ public record TrainConsistSnapshot(
                 allBoxes.add(worldBox);
             }
 
+            int mCnt = carMotorCounts[cIdx];
+            int pCnt = carPantoCounts[cIdx];
             if (cIdx > 0) {
                 fpBuilder.append("->");
             }
-            fpBuilder.append(carTrain.id()).append(':').append(subId).append(':').append(runtimeId);
+            fpBuilder.append(carTrain.id())
+                    .append(':').append(subId)
+                    .append(':').append(runtimeId)
+                    .append(":m").append(mCnt)
+                    .append(":p").append(pCnt);
 
-            // Temporary travelOrderIndex; populated right below
+            CachedCarEquipment eq = physEquip[cIdx];
             byCanonicalIdx[cIdx] = new CarSnapshot(
                     cIdx,
                     cIdx,
@@ -260,9 +564,14 @@ public record TrainConsistSnapshot(
                     sub,
                     carMass,
                     railed,
-                    pantoSet.contains(cIdx),
+                    pCnt > 0,
                     worldBox,
-                    wheelIds
+                    wheelIds,
+                    mCnt,
+                    pCnt,
+                    eq.motorOffsetX(),
+                    eq.motorOffsetY(),
+                    eq.motorOffsetZ()
             );
         }
 
@@ -285,7 +594,12 @@ public record TrainConsistSnapshot(
                     base.railed(),
                     base.hasPantograph(),
                     base.worldBox(),
-                    base.wheelSubLevelIds()
+                    base.wheelSubLevelIds(),
+                    base.motorCount(),
+                    base.pantographCount(),
+                    base.motorOffsetX(),
+                    base.motorOffsetY(),
+                    base.motorOffsetZ()
             );
             byCanonicalIdx[cIdx] = updated;
             canonicalSnapshots.add(updated);
@@ -310,11 +624,17 @@ public record TrainConsistSnapshot(
                 consistLength,
                 anyDerailed,
                 allRailed,
-                true, // Physically coupled chain has intact control/safety communication link
+                true,
                 Collections.unmodifiableList(allBoxes),
                 Collections.unmodifiableList(pantoCanonicalIndices),
                 busTieIndex,
-                fpBuilder.toString()
+                fpBuilder.toString(),
+                propulsionMode,
+                totalTractionMotors,
+                totalPantographs,
+                motorCarCount,
+                trailerCarCount,
+                virtualEquipmentActive
         );
     }
 
@@ -331,7 +651,6 @@ public record TrainConsistSnapshot(
         SableTrain endA = canonicalOrder.get(0);
         SableTrain endB = canonicalOrder.get(n - 1);
 
-        // 1. Prefer explicit preferredTravelDir (e.g. set by active cursor velocity or /btdebug flip_direction)
         Vector3d prefDir = preferredTravelDirs.get(consistId);
         if (prefDir != null && prefDir.lengthSquared() > 1.0e-6 && container != null) {
             ServerSubLevel subA = TrainPhysicsBridge.resolveSubLevel(container, endA);
@@ -353,7 +672,6 @@ public record TrainConsistSnapshot(
             }
         }
 
-        // 2. Otherwise consult Loconautics ConsistNose.of(seed)
         try {
             ConsistNose.Nose nose = ConsistNose.of(endA);
             if (nose != null && nose.car() != null) {
@@ -368,10 +686,8 @@ public record TrainConsistSnapshot(
                 }
             }
         } catch (Throwable ignored) {
-            // Defensive fallback if ConsistNose cannot resolve on partially initialized cars
         }
 
-        // 3. Final tie-break: align with endA's rail tangent (+1 direction)
         if (container != null && endA.car() != null) {
             Vector3d tan = SableTrainDriver.railTangent(endA.car());
             ServerSubLevel subA = TrainPhysicsBridge.resolveSubLevel(container, endA);
@@ -417,5 +733,12 @@ public record TrainConsistSnapshot(
             return centerDist + endPad;
         }
         return 0.0;
+    }
+
+    /**
+     * Compact M/T formation label (e.g. {@code "4M2T"}, {@code "2M4T"}, {@code "0M6T"}).
+     */
+    public String mtFormationLabel() {
+        return String.format(Locale.ROOT, "%dM%dT", motorCarCount, trailerCarCount);
     }
 }

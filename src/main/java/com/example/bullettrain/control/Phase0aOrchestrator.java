@@ -11,12 +11,14 @@ import com.example.bullettrain.config.Phase0aConfig;
 import com.example.bullettrain.config.Phase0bConfig;
 import com.example.bullettrain.config.Phase1Config;
 import com.example.bullettrain.config.Phase2Config;
+import com.example.bullettrain.config.Phase3Config;
 import com.example.bullettrain.debug.Phase0aTelemetryLogger;
 import com.example.bullettrain.debug.Phase0bTelemetryLogger;
 import com.example.bullettrain.debug.Phase1aTelemetryLogger;
 import com.example.bullettrain.debug.Phase1bTelemetryLogger;
 import com.example.bullettrain.debug.Phase2aTelemetryLogger;
 import com.example.bullettrain.debug.Phase2bTelemetryLogger;
+import com.example.bullettrain.debug.Phase3aTelemetryLogger;
 import com.example.bullettrain.network.ModNetworking;
 import com.example.bullettrain.network.SyncCarriageVisualPayload;
 import com.example.bullettrain.registry.ModBlocks;
@@ -87,6 +89,7 @@ public final class Phase0aOrchestrator {
     private final Phase1bTelemetryLogger phase1bTelemetryLogger;
     private final Phase2aTelemetryLogger phase2aTelemetryLogger;
     private final Phase2bTelemetryLogger phase2bTelemetryLogger;
+    private final Phase3aTelemetryLogger phase3aTelemetryLogger;
     private final TiltingBogieController tiltingController;
     private final TrainComputerMonitor computerMonitor;
     private final AtcController atcController;
@@ -140,6 +143,7 @@ public final class Phase0aOrchestrator {
         this.phase1bTelemetryLogger = new Phase1bTelemetryLogger();
         this.phase2aTelemetryLogger = new Phase2aTelemetryLogger();
         this.phase2bTelemetryLogger = new Phase2bTelemetryLogger();
+        this.phase3aTelemetryLogger = new Phase3aTelemetryLogger();
         this.tiltingController = new TiltingBogieController();
         this.computerMonitor = new TrainComputerMonitor();
         this.atcController = new AtcController();
@@ -154,7 +158,8 @@ public final class Phase0aOrchestrator {
                 this.phase1aTelemetryLogger,
                 this.phase1bTelemetryLogger,
                 this.phase2aTelemetryLogger,
-                this.phase2bTelemetryLogger
+                this.phase2bTelemetryLogger,
+                this.phase3aTelemetryLogger
         );
     }
 
@@ -220,6 +225,10 @@ public final class Phase0aOrchestrator {
         return phase2bTelemetryLogger;
     }
 
+    public Phase3aTelemetryLogger phase3aTelemetryLogger() {
+        return phase3aTelemetryLogger;
+    }
+
     public BlendedBrakeController blendedBrakeController() {
         return blendedBrakeController;
     }
@@ -258,7 +267,8 @@ public final class Phase0aOrchestrator {
                 || phase1aTelemetryLogger.isRecording()
                 || phase1bTelemetryLogger.isRecording()
                 || phase2aTelemetryLogger.isRecording()
-                || phase2bTelemetryLogger.isRecording();
+                || phase2bTelemetryLogger.isRecording()
+                || phase3aTelemetryLogger.isRecording();
     }
 
     // -------------------------------------------------------------------------
@@ -370,10 +380,11 @@ public final class Phase0aOrchestrator {
         preferredTravelDirs.put(consistId, cursor.travelDirCopy());
 
         // =====================================================================
-        // Step 1.5: Multi-car 2-pantograph sweep sensing, HvBusCoupler tie-breaker
-        //           arbitration, and IMMEDIATE circuitGeneration invalidation
+        // Step 1.5: Propulsion Mode Branch (Stage 3A §1.3) + Multi-Car CEE Sensing
+        //           NON_ELECTRIFIED (totalTractionMotors == 0) completely skips CEE.
         // =====================================================================
-        boolean ceeEnabled = Phase0bConfig.enabled();
+        boolean isElectrifiedEmu = consist.isElectrifiedEmu();
+        boolean ceeEnabled = Phase0bConfig.enabled() && isElectrifiedEmu;
         CeeCircuitBridge.ConsistStep15Observation consistStep15 = null;
         CeeCircuitBridge.Step15Observation primaryStep15 = null;
         if (ceeEnabled) {
@@ -381,6 +392,11 @@ public final class Phase0aOrchestrator {
             primaryStep15 = consistStep15.primaryStep15();
             lastConsistStep15.put(consistId, consistStep15);
             lastStep15.put(consistId, primaryStep15);
+        } else if (Phase0bConfig.enabled() && !isElectrifiedEmu) {
+            ceeBridge.bypassNonElectrifiedConsist(level, consistId);
+            lastConsistStep15.remove(consistId);
+            lastStep15.remove(consistId);
+            lastPhase4a.remove(consistId);
         }
 
         // =====================================================================
@@ -389,15 +405,16 @@ public final class Phase0aOrchestrator {
         // =====================================================================
         Double benchTargetBps = benchLoadTargetsBps.get(consistId);
         Double testDriveBps = physicsBridge.getTestDriveSpeedBps(consistId);
+        Double rawExternalDriveBps = physicsBridge.getRawExternalDriveSpeedBps(consistId);
         double atoHintBps = atoController.isEnabled(consistId) ? Phase2Config.operationalMaxSpeedBps() : 0.0;
         double launchHintBps = Math.max(
                 Math.max(benchTargetBps != null ? benchTargetBps : 0.0, atoHintBps),
                 Math.max(
-                        testDriveBps != null ? testDriveBps : 0.0,
+                        Math.max(testDriveBps != null ? testDriveBps : 0.0, rawExternalDriveBps != null ? rawExternalDriveBps : 0.0),
                         launchHintSpeedsBps.getOrDefault(consistId, 0.0)
                 )
         );
-        if (isStopped && benchTargetBps == null && testDriveBps == null && !atoController.isEnabled(consistId)) {
+        if (isStopped && benchTargetBps == null && testDriveBps == null && rawExternalDriveBps == null && !atoController.isEnabled(consistId)) {
             launchHintSpeedsBps.remove(consistId);
         }
 
@@ -496,7 +513,8 @@ public final class Phase0aOrchestrator {
                 && (consist.isMultiCar()
                         || phase1aTelemetryLogger.isRecording()
                         || phase2aTelemetryLogger.isRecording()
-                        || phase2bTelemetryLogger.isRecording());
+                        || phase2bTelemetryLogger.isRecording()
+                        || phase3aTelemetryLogger.isRecording());
         double powerScale = usePhase1PowerModel
                 ? Phase1Config.mechanicalPowerScale()
                 : Phase0bConfig.mechanicalPowerScale();
@@ -594,12 +612,43 @@ public final class Phase0aOrchestrator {
         }
 
         double extraAeroDrag = aero.extraAeroDragAccelBps2();
+        boolean nonElectrifiedMode = !isElectrifiedEmu;
+        double nonElectrifiedClampLimitBps = Double.POSITIVE_INFINITY;
+        int activeEnergizedMotors = (isElectrifiedEmu && p4a != null) ? p4a.activeEnergizedMotors() : 0;
 
-        if (ceeEnabled && consistStep15 != null && p4a != null) {
+        if (nonElectrifiedMode) {
+            // Stage 3A NON_ELECTRIFIED external-drive mode:
+            // Normal drive leaves Loconautics HIGH un-bypassed (with optional Stage 1 targetSpeed ceiling clamp);
+            // Stage 2 hard hsrIntervening (powered=false + b_min=6.0) engages immediately on any protection /
+            // hunting / curve / turnout / permit / EB / ATC trigger.
+            ceePropulsionActive = false;
+            ceeTractionAccel = 0.0;
+            nonElectrifiedClampLimitBps = effectiveControlLimitBps;
+            if (Double.isFinite(effectiveControlLimitBps)) {
+                double hardMargin = Phase3Config.nonElectrifiedOverspeedBrakeMarginBps();
+                if (speedBps > effectiveControlLimitBps + hardMargin) {
+                    finalAllowedTraction = 0.0;
+                    finalBrakeAccel = Math.max(finalBrakeAccel, Phase0aConfig.bMin());
+                    engineProtectionOrEb = true;
+                    if ("manual".equals(activeControlLayer)) {
+                        activeControlLayer = "engine_non_elec_overspeed";
+                    }
+                } else if (speedBps > effectiveControlLimitBps) {
+                    finalAllowedTraction = 0.0;
+                    if ("manual".equals(activeControlLayer)) {
+                        activeControlLayer = "engine_non_elec_limit";
+                    }
+                }
+            }
+        } else if (ceeEnabled && consistStep15 != null && p4a != null) {
             boolean hvBreakerOpen = consistStep15.breakerMode() == HvBusCoupler.BreakerMode.OPEN;
+            boolean hasAnyPantograph = consist.totalPantographs() > 0;
+            boolean hasEnergizedMotors = !Phase3Config.enabled() || activeEnergizedMotors > 0;
             boolean ceeControlEnforced = benchActive
+                    || !hasAnyPantograph
                     || phase0bTelemetryLogger.isRecording()
                     || phase1aTelemetryLogger.isRecording()
+                    || phase3aTelemetryLogger.isRecording()
                     || hvBreakerOpen
                     || consistStep15.forceDisconnectActive()
                     || consistStep15.delayFaultActive()
@@ -609,11 +658,19 @@ public final class Phase0aOrchestrator {
                 // Phase 0A protection envelope / EB latch / ATC / ATO / service brake wins unconditionally
                 ceePropulsionActive = false;
                 ceeTractionAccel = 0.0;
+            } else if (!hasAnyPantograph) {
+                // Stage 3A-T4: Electrified EMU with traction_motor >= 1 and pantograph == 0 -> strictly unpowered (0 traction, 0 regen)
+                finalAllowedTraction = 0.0;
+                ceePropulsionActive = false;
+                ceeTractionAccel = 0.0;
+                if ("manual".equals(activeControlLayer) || activeControlLayer.startsWith("ato_")) {
+                    activeControlLayer = "emu_no_pantograph";
+                }
             } else if (atoDrivingTraction) {
-                // ATO traction: draw real power through CEE when catenary is energized; on non-electrified
-                // test lines (never energized & no CEE fault), drive cleanly via uniform multi-car impulse.
+                // ATO traction: draw real power through CEE from energized M-cars
                 double atoCmdWithAero = ato.commandedTractionAccelBps2() + extraAeroDrag;
-                if (p4a.resultValid() && !hvBreakerOpen && p4a.wireVoltageV() >= Phase0bConfig.minOperatingVoltageV()
+                if (p4a.resultValid() && !hvBreakerOpen && hasEnergizedMotors
+                        && p4a.wireVoltageV() >= Phase0bConfig.minOperatingVoltageV()
                         && p4a.wireVoltageV() <= Phase1Config.busOvervoltageTripV()) {
                     double vEff = Math.max(speedBps, Phase0bConfig.basePowerSpeedBps());
                     double mechPowerW = p4a.drawnPowerW() * Phase0bConfig.motorEfficiency();
@@ -624,7 +681,8 @@ public final class Phase0aOrchestrator {
                             0.0,
                             Phase0bConfig.maxTractionAccelBps2()
                     );
-                } else if (!consistStep15.anyPantoConnected()
+                } else if (!Phase3Config.enabled()
+                        && !consistStep15.anyPantoConnected()
                         && !consistStep15.wasEnergizedRecently()
                         && !hvBreakerOpen
                         && !consistStep15.forceDisconnectActive()
@@ -638,7 +696,7 @@ public final class Phase0aOrchestrator {
                     ceeTractionAccel = 0.0;
                 }
             } else if (ceeControlEnforced) {
-                if (p4a.resultValid() && !hvBreakerOpen && p4a.wireVoltageV() <= Phase1Config.busOvervoltageTripV()) {
+                if (p4a.resultValid() && !hvBreakerOpen && hasEnergizedMotors && p4a.wireVoltageV() <= Phase1Config.busOvervoltageTripV()) {
                     if (benchActive && regenTargetW <= 0.0) {
                         double aDrag = Phase0bConfig.universalDragCoeff() * speedBps + extraAeroDrag;
                         double aReq = Mth.clamp(
@@ -657,7 +715,7 @@ public final class Phase0aOrchestrator {
                         );
                     }
                 } else {
-                    // Invalid / HV breaker OPEN / disconnected / TTL-expired / gen-mismatched / bridging -> ZERO traction guaranteed
+                    // Invalid / HV breaker OPEN / disconnected / no energized motors / TTL-expired / gen-mismatched / bridging -> ZERO traction guaranteed
                     finalAllowedTraction = 0.0;
                     ceePropulsionActive = false;
                     ceeTractionAccel = 0.0;
@@ -681,7 +739,7 @@ public final class Phase0aOrchestrator {
                                     || p4a.ttlExpired()
                                     || p4a.bridgingDetected()
                                     || (consistStep15.wasEnergizedRecently() && !consistStep15.anyPantoConnected())
-                                    || benchActive;
+                                    || (benchActive && (!p4a.resultValid() || !hasEnergizedMotors));
                             if (faultOrLostSupply) {
                                 finalBrakeAccel = Math.max(finalBrakeAccel, Phase0aConfig.bMin());
                                 engineProtectionOrEb = true;
@@ -690,7 +748,7 @@ public final class Phase0aOrchestrator {
                     }
                 }
             }
-        } else if (atoDrivingTraction && finalAllowedTraction > 0.0 && finalBrakeAccel <= 0.0) {
+        } else if (atoDrivingTraction && finalAllowedTraction > 0.0 && finalBrakeAccel <= 0.0 && !Phase3Config.enabled()) {
             ceePropulsionActive = true;
             ceeTractionAccel = Mth.clamp(
                     ato.commandedTractionAccelBps2() + extraAeroDrag,
@@ -700,7 +758,7 @@ public final class Phase0aOrchestrator {
         }
 
         // =====================================================================
-        // Step 4B (Stage 2B): 3-Stage Blended Service Brake + Layer [4] Invariant Guarantee
+        // Step 4B (Stage 2B + Stage 3A): 3-Stage Blended Service Brake + Layer [4] Invariant Guarantee
         // =====================================================================
         boolean serviceBrakingNow = !engineProtectionOrEb && finalBrakeAccel > 0.0;
         BlendedBrakeController.BlendedBrakeSnapshot blended = phase2Enabled
@@ -712,6 +770,8 @@ public final class Phase0aOrchestrator {
                         totalMass,
                         powerScale,
                         ceeEnabled,
+                        isElectrifiedEmu,
+                        activeEnergizedMotors,
                         consistStep15,
                         p4a,
                         obsTick
@@ -926,6 +986,59 @@ public final class Phase0aOrchestrator {
                 activeBenchTag
         );
 
+        CeeCircuitBridge.PantoSnapshot p3aP1 = consistStep15 != null ? consistStep15.panto1() : CeeCircuitBridge.PantoSnapshot.ABSENT;
+        CeeCircuitBridge.PantoSnapshot p3aP2 = consistStep15 != null ? consistStep15.panto2() : CeeCircuitBridge.PantoSnapshot.ABSENT;
+        TrainPhysicsBridge.Phase3aTickContext phase3aCtx = new TrainPhysicsBridge.Phase3aTickContext(
+                consist.carCount(),
+                playersOnline,
+                playersOnline == 0,
+                consist.consistLengthBlocks(),
+                preload.allCarsTier1Covered(),
+                preload.stickyPermitRevokedCount(),
+                activeControlLayer,
+                consist.propulsionMode(),
+                consist.totalTractionMotors(),
+                activeEnergizedMotors,
+                consist.motorCarCount(),
+                consist.trailerCarCount(),
+                consist.totalPantographs(),
+                consist.virtualEquipmentActive(),
+                TrainConsistSnapshot.getEquipmentScanCount(),
+                consistStep15 != null ? consistStep15.circuitGen() : 0L,
+                p4a != null ? p4a.resultGen() : -1L,
+                p4a != null ? p4a.resultAgeTicks() : -1,
+                p4a != null && p4a.resultValid(),
+                p4a != null && p4a.bridgingDetected(),
+                consistStep15 != null && consistStep15.anyPantoConnected(),
+                consistStep15 != null && consistStep15.tieBreakerClosed(),
+                p4a != null ? p4a.hvEnergizedUnits() : 0,
+                p4a != null ? p4a.injectedVirtualNodes() : 0,
+                p3aP1.feederId(),
+                p3aP1.state(),
+                p3aP2.feederId(),
+                p3aP2.state(),
+                p4a != null ? p4a.wireVoltageV() : 0.0,
+                p4a != null ? p4a.drawnPowerW() : 0.0,
+                blended.regenBrakeBps2(),
+                p4a != null ? p4a.regenInjectedW() : 0.0,
+                p4a != null ? p4a.regenAcceptedW() : 0.0,
+                p4a != null ? p4a.ceeSolveMs() : 0.0,
+                p4a != null ? p4a.mainThreadWaitNs() : 0L,
+                p4a != null ? p4a.solverLatencyTicks() : -1,
+                stage1b.dominantBogeyTier(),
+                stage1b.curveSpeedLimitBps(),
+                stage1b.huntingSpeedCapBps(),
+                stage1b.effectiveSpeedLimitBps(),
+                stage1b.leadTiltActualRad(),
+                stage1b.huntingWarning(),
+                ato.phase().wireName(),
+                ato.stopErrorB(),
+                ato.stoppedAtTarget(),
+                activeConsistCount,
+                this.lastServerTickMs,
+                activeBenchTag
+        );
+
         long cmdGen = physicsBridge.getControllerGeneration(consistId);
         TrainPhysicsBridge.PhysicsCommand command = new TrainPhysicsBridge.PhysicsCommand(
                 physicsBridge.nextCommandId(),
@@ -936,7 +1049,9 @@ public final class Phase0aOrchestrator {
                 ceePropulsionActive,
                 ceeTractionAccel,
                 atoFinalApproachActive,
-                extraAeroDrag
+                extraAeroDrag,
+                nonElectrifiedMode,
+                nonElectrifiedClampLimitBps
         );
         TrainPhysicsBridge.ObservationContext obs = new TrainPhysicsBridge.ObservationContext(
                 obsTick,
@@ -952,27 +1067,28 @@ public final class Phase0aOrchestrator {
                 phase1aCtx,
                 phase1bCtx,
                 phase2aCtx,
-                phase2bCtx
+                phase2bCtx,
+                phase3aCtx
         );
         physicsBridge.submitCommand(consistId, command, obs);
 
         // =====================================================================
-        // Step 5A (Stage 1B + Stage 2B): Differential SyncCarriageVisualPayload broadcast
-        //           (carries visual roll + 4-layer client VVVF audio state; ZERO BlockState writes)
+        // Step 5A (Stage 1B + Stage 2B + Stage 3A): Differential SyncCarriageVisualPayload broadcast
+        //           (carries visual roll + per-car M/T 3D VVVF audio metadata; ZERO BlockState writes)
         // =====================================================================
-        boolean anyHvEnergized = p4a != null && p4a.hvEnergizedUnits() > 0;
-        boolean pantoRaised = consistStep15 == null || consistStep15.anyPantoConnected();
-        float tractionRatio = (float) Mth.clamp(
-                ceeTractionAccel / Math.max(0.5, Phase0bConfig.maxTractionAccelBps2()),
-                0.0,
-                1.0
-        );
-        float regenRatio = blended.regenAudioRatio();
+        boolean anyHvEnergized = isElectrifiedEmu && p4a != null && p4a.hvEnergizedUnits() > 0;
+        boolean pantoRaised = isElectrifiedEmu && (consistStep15 == null || consistStep15.anyPantoConnected());
+        float tractionRatio = isElectrifiedEmu
+                ? (float) Mth.clamp(ceeTractionAccel / Math.max(0.5, Phase0bConfig.maxTractionAccelBps2()), 0.0, 1.0)
+                : 0.0f;
+        float regenRatio = isElectrifiedEmu ? blended.regenAudioRatio() : 0.0f;
         float vvvfNotch = Math.max(tractionRatio, regenRatio);
         String soundProfile = consistSoundProfiles.getOrDefault(consistId, Phase2Config.defaultSoundProfile());
         broadcastCarriageVisualsDiff(
                 level,
+                consist,
                 stage1b,
+                p4a,
                 obsTick,
                 (float) speedBps,
                 pantoRaised,
@@ -1040,7 +1156,19 @@ public final class Phase0aOrchestrator {
                         );
 
                 double maxPowerCapW;
-                if (usePhase1PowerModel) {
+                if (Phase3Config.enabled()) {
+                    int activeConnMotors = consistStep15.activeConnectedMotors();
+                    double motorCapW = activeConnMotors * Phase3Config.motorRatedPowerW();
+                    maxPowerCapW = Math.min(Phase3Config.maxConsistTractionPowerW(), motorCapW);
+                    int connectedPantos = 0;
+                    for (CeeCircuitBridge.PantoSnapshot ps : consistStep15.pantographs()) {
+                        if (ps.connected()) {
+                            connectedPantos++;
+                        }
+                    }
+                    double currentCapW = Math.max(1, connectedPantos) * Phase1Config.busOvercurrentTripA() * vRef;
+                    maxPowerCapW = Math.min(maxPowerCapW, currentCapW);
+                } else if (usePhase1PowerModel) {
                     int units = Math.max(1, consistStep15.connectedUnitCount());
                     maxPowerCapW = Math.min(Phase1Config.maxTractionPowerW(), units * Phase1Config.maxUnitPowerW());
                     int connectedPantos = 0;
@@ -1136,6 +1264,8 @@ public final class Phase0aOrchestrator {
         phase1bTelemetryLogger.stop();
         phase2aTelemetryLogger.stop();
         phase2bTelemetryLogger.stop();
+        phase3aTelemetryLogger.stop();
+        TrainConsistSnapshot.clearEquipmentCaches();
         Phase1Config.clearRuntimeOverrides();
         tiltingController.clearAll();
         computerMonitor.clearAll();
@@ -1850,7 +1980,9 @@ public final class Phase0aOrchestrator {
 
     private void broadcastCarriageVisualsDiff(
             ServerLevel level,
+            TrainConsistSnapshot consist,
             TiltingBogieController.ConsistDynamicsSnapshot stage1b,
+            @Nullable CeeCircuitBridge.Phase4aEvaluation p4a,
             long obsTick,
             float speedBps,
             boolean pantoRaised,
@@ -1867,7 +1999,18 @@ public final class Phase0aOrchestrator {
             return;
         }
         String safeProfile = soundProfile != null && !soundProfile.isEmpty() ? soundProfile : "vvvf_sic_hsr";
+        boolean isElectrifiedEmu = consist.isElectrifiedEmu();
         for (TiltingBogieController.CarDynamics cd : stage1b.perCar()) {
+            TrainConsistSnapshot.CarSnapshot carSnap = consist.findCarBySubLevelId(cd.subLevelId());
+            boolean hasMotor = carSnap != null && carSnap.hasTractionMotor();
+            boolean carUnitEnergized = isElectrifiedEmu
+                    && p4a != null
+                    && carSnap != null
+                    && p4a.isCarEnergized(carSnap.canonicalIndex());
+            float motorOffX = carSnap != null ? carSnap.motorOffsetX() : 0.0f;
+            float motorOffY = carSnap != null ? carSnap.motorOffsetY() : 0.0f;
+            float motorOffZ = carSnap != null ? carSnap.motorOffsetZ() : 0.0f;
+
             SyncCarriageVisualPayload next = new SyncCarriageVisualPayload(
                     cd.subLevelId(),
                     obsTick,
@@ -1886,7 +2029,12 @@ public final class Phase0aOrchestrator {
                     inTunnel,
                     tunnelPressureNorm,
                     safeProfile,
-                    vvvfRecordRunNo
+                    vvvfRecordRunNo,
+                    hasMotor,
+                    carUnitEnergized,
+                    motorOffX,
+                    motorOffY,
+                    motorOffZ
             );
             SyncCarriageVisualPayload prev = lastSentCarVisuals.get(cd.subLevelId());
             boolean changed = prev == null
@@ -1903,6 +2051,11 @@ public final class Phase0aOrchestrator {
                     || Math.abs(prev.tunnelPressureNorm() - next.tunnelPressureNorm()) > 0.04f
                     || !safeProfile.equals(prev.soundProfile())
                     || prev.vvvfRecordRunNo() != next.vvvfRecordRunNo()
+                    || prev.hasTractionMotor() != next.hasTractionMotor()
+                    || prev.unitEnergized() != next.unitEnergized()
+                    || Math.abs(prev.motorOffsetX() - next.motorOffsetX()) > 0.05f
+                    || Math.abs(prev.motorOffsetY() - next.motorOffsetY()) > 0.05f
+                    || Math.abs(prev.motorOffsetZ() - next.motorOffsetZ()) > 0.05f
                     || (obsTick - prev.serverTick()) >= 10L;
             if (changed) {
                 lastSentCarVisuals.put(cd.subLevelId(), next);
@@ -2343,6 +2496,117 @@ public final class Phase0aOrchestrator {
                         pl.tier2EffectiveChunks(),
                         pl.newGenRequestsThisTick(),
                         pl.pendingNewGenChunks()
+                ));
+            }
+        }
+        return sb.toString();
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 3 Stage 3A Command Facade (used by /btdebug phase3a ...)
+    // -------------------------------------------------------------------------
+
+    @Nullable
+    public TrainConsistSnapshot getLastConsistSnapshot(UUID consistId) {
+        return lastConsists.get(consistId);
+    }
+
+    public boolean isAnyConsistMoving() {
+        for (UUID id : activeTrainIds()) {
+            if (physicsBridge.getLastMeasuredSpeedBps(id) > 0.05) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public Path startPhase3aRecording(MinecraftServer server, String testId, int runNo) throws IOException {
+        List<UUID> ids = commandTargetTrainIds();
+        resetAllOriginsForRecording(ids);
+        TrainConsistSnapshot.resetEquipmentScanCount();
+        return phase3aTelemetryLogger.start(server, testId, runNo);
+    }
+
+    @Nullable
+    public Path stopPhase3aRecording() {
+        Path closed = phase3aTelemetryLogger.stop();
+        if (!isAnyRecordingActive()) {
+            physicsBridge.setTelemetryTargetTrain(null);
+        }
+        return closed;
+    }
+
+    public int setRawExternalDriveAll(@Nullable Double speedBps) {
+        List<UUID> ids = commandTargetTrainIds();
+        for (UUID id : ids) {
+            physicsBridge.setRawExternalDriveSpeedBps(id, speedBps);
+        }
+        return ids.size();
+    }
+
+    public String formatPhase3aStatus(@Nullable ServerLevel level) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(
+                Locale.ROOT,
+                "enabled=%s recording=%s(%s) target=%s motor_kw=%.0f regen_kw=%.0f max_kw=%.0f clamp=%s fallback=%s scans=%d tick_ms=%.2f",
+                Phase3Config.enabled(),
+                phase3aTelemetryLogger.isRecording(),
+                phase3aTelemetryLogger.isRecording()
+                        ? phase3aTelemetryLogger.activeTestId() + "_run" + phase3aTelemetryLogger.activeRunNo()
+                                + " rows=" + phase3aTelemetryLogger.rowsWritten()
+                        : "idle",
+                selectedCommandConsistId != null ? shortId(selectedCommandConsistId) : "all",
+                Phase3Config.motorRatedPowerW() / 1000.0,
+                Phase3Config.motorRatedRegenPowerW() / 1000.0,
+                Phase3Config.maxConsistTractionPowerW() / 1000.0,
+                Phase3Config.nonElectrifiedTargetSpeedClamp(),
+                Phase3Config.allowVirtualLegacyEmuFallback(),
+                TrainConsistSnapshot.getEquipmentScanCount(),
+                this.lastServerTickMs
+        ));
+        List<UUID> ids = activeTrainIds();
+        sb.append(" consists=").append(ids.size()).append(" cars=").append(totalActiveCarCount());
+        for (UUID id : ids) {
+            TrainConsistSnapshot consist = lastConsists.get(id);
+            CeeCircuitBridge.ConsistStep15Observation cs15 = lastConsistStep15.get(id);
+            CeeCircuitBridge.Phase4aEvaluation p4a = lastPhase4a.get(id);
+            TiltingBogieController.ConsistDynamicsSnapshot s1b = lastStage1bDynamics.get(id);
+            sb.append(String.format(
+                    Locale.ROOT,
+                    "\n  [%s:%dcar] mode=%s mt=%s motors=%d/%d pantos=%d virt=%s v=%.2fb/s",
+                    shortId(id),
+                    consist != null ? consist.carCount() : 1,
+                    consist != null ? consist.propulsionMode().wireName() : "UNKNOWN",
+                    consist != null ? consist.mtFormationLabel() : "?",
+                    p4a != null ? p4a.activeEnergizedMotors() : 0,
+                    consist != null ? consist.totalTractionMotors() : 0,
+                    consist != null ? consist.totalPantographs() : 0,
+                    consist != null && consist.virtualEquipmentActive(),
+                    physicsBridge.getLastMeasuredSpeedBps(id)
+            ));
+            if (cs15 != null && p4a != null) {
+                sb.append(String.format(
+                        Locale.ROOT,
+                        " cee(tie=%s units=%d vnodes=%d V=%.0fV P=%.1fkW pantoConn=%s)",
+                        cs15.tieBreakerClosed() ? "CLOSED" : "OPEN",
+                        p4a.hvEnergizedUnits(),
+                        p4a.injectedVirtualNodes(),
+                        p4a.wireVoltageV(),
+                        p4a.drawnPowerW() / 1000.0,
+                        cs15.anyPantoConnected()
+                ));
+            } else {
+                sb.append(" cee(BYPASSED:0vnodes,0.0kW)");
+            }
+            if (s1b != null) {
+                sb.append(String.format(
+                        Locale.ROOT,
+                        " bogey=%s lim=%.1fb/s(%s) tilt=%.1fdeg hunt=%s",
+                        s1b.dominantBogeyTier().name(),
+                        Double.isFinite(s1b.effectiveSpeedLimitBps()) ? s1b.effectiveSpeedLimitBps() : 999.0,
+                        s1b.activeSpeedLimitReason(),
+                        Math.toDegrees(s1b.leadTiltActualRad()),
+                        s1b.huntingWarning()
                 ));
             }
         }

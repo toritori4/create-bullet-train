@@ -4,6 +4,8 @@
   "block.bullet_train.high_speed_bogey": "高速専用台車",
   "block.bullet_train.passive_tilting_bogey": "自然振り子式台車",
   "block.bullet_train.active_tilting_bogey": "制御付き振り子式台車（先読み）",
+  "block.bullet_train.pantograph": "集電パンタグラフ（CEE 屋根上集電）",
+  "block.bullet_train.traction_motor": "高速列車用主電動機（M車モーター）",
   "block.bullet_train.bogey_pantograph": "台車直結パンタグラフ",
   "block.bullet_train.train_computer": "トレインコンピュータ（ATC/ATO）",
   "block.bullet_train.compact_ups": "小型バックアップ電源（UPS）",

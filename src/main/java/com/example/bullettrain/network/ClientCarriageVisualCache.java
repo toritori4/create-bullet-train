@@ -37,6 +37,11 @@ public final class ClientCarriageVisualCache {
         public float tunnelPressureNorm;
         public String soundProfile = "vvvf_sic_hsr";
         public int vvvfRecordRunNo;
+        public boolean hasTractionMotor;
+        public boolean unitEnergized;
+        public float motorOffsetX;
+        public float motorOffsetY;
+        public float motorOffsetZ;
         public long lastUpdateTick;
         public boolean initialized;
 
@@ -102,6 +107,11 @@ public final class ClientCarriageVisualCache {
         state.tunnelPressureNorm = payload.tunnelPressureNorm();
         state.soundProfile = payload.soundProfile() != null ? payload.soundProfile() : "vvvf_sic_hsr";
         state.vvvfRecordRunNo = payload.vvvfRecordRunNo();
+        state.hasTractionMotor = payload.hasTractionMotor();
+        state.unitEnergized = payload.unitEnergized();
+        state.motorOffsetX = payload.motorOffsetX();
+        state.motorOffsetY = payload.motorOffsetY();
+        state.motorOffsetZ = payload.motorOffsetZ();
         state.lastUpdateTick = payload.serverTick();
     }
 

@@ -5,6 +5,7 @@ import com.example.bullettrain.config.Phase0aConfig;
 import com.example.bullettrain.config.Phase0bConfig;
 import com.example.bullettrain.config.Phase1Config;
 import com.example.bullettrain.config.Phase2Config;
+import com.example.bullettrain.config.Phase3Config;
 import com.example.bullettrain.rollingstock.HvBusCoupler;
 import java.util.HashMap;
 import java.util.Map;
@@ -85,6 +86,36 @@ public final class BlendedBrakeController {
             @Nullable CeeCircuitBridge.Phase4aEvaluation p4a,
             long obsTick
     ) {
+        return evaluate(
+                consistId,
+                serviceBrakeDemandBps2,
+                emergencyOrProtectionActive,
+                speedBps,
+                totalMass,
+                powerScale,
+                ceeEnabled,
+                true,
+                -1,
+                step15,
+                p4a,
+                obsTick
+        );
+    }
+
+    public BlendedBrakeSnapshot evaluate(
+            UUID consistId,
+            double serviceBrakeDemandBps2,
+            boolean emergencyOrProtectionActive,
+            double speedBps,
+            double totalMass,
+            double powerScale,
+            boolean ceeEnabled,
+            boolean electrifiedEmu,
+            int activeEnergizedMotors,
+            @Nullable CeeCircuitBridge.ConsistStep15Observation step15,
+            @Nullable CeeCircuitBridge.Phase4aEvaluation p4a,
+            long obsTick
+    ) {
         ThermalState st = states.computeIfAbsent(consistId, k -> new ThermalState());
 
         // Passive convective cooling every tick (stronger airflow at higher speed)
@@ -142,7 +173,11 @@ public final class BlendedBrakeController {
                 ? 0.0
                 : Mth.clamp((speedBps - minRegenSpeed * 0.5) / Math.max(0.5, minRegenSpeed * 0.5), 0.0, 1.0);
 
+        boolean motorsAllowRegen = !Phase3Config.enabled()
+                || (electrifiedEmu && (activeEnergizedMotors < 0 || activeEnergizedMotors > 0));
         boolean ceeLinkHealthy = ceeEnabled
+                && electrifiedEmu
+                && motorsAllowRegen
                 && step15 != null
                 && p4a != null
                 && step15.anyPantoConnected()
@@ -187,7 +222,15 @@ public final class BlendedBrakeController {
             }
 
             int units = Math.max(1, step15.connectedUnitCount());
-            double maxPowerCapW = Math.min(Phase1Config.maxTractionPowerW(), units * Phase1Config.maxUnitPowerW());
+            double maxPowerCapW;
+            if (Phase3Config.enabled() && activeEnergizedMotors >= 0) {
+                maxPowerCapW = Math.min(
+                        Phase3Config.maxConsistTractionPowerW(),
+                        activeEnergizedMotors * Phase3Config.motorRatedRegenPowerW()
+                );
+            } else {
+                maxPowerCapW = Math.min(Phase1Config.maxTractionPowerW(), units * Phase1Config.maxUnitPowerW());
+            }
             int connectedPantos = 0;
             for (CeeCircuitBridge.PantoSnapshot ps : step15.pantographs()) {
                 if (ps.connected()) {
@@ -206,10 +249,13 @@ public final class BlendedBrakeController {
             if (regenDecel > 1.0e-4) {
                 regenRequestedW = totalMass * regenDecel * vEff * powerScale * motorEff;
             }
-        } else if (speedBlend > 0.0) {
-            // Regen unavailable (disconnect / TTL expired / gen mismatch / breaker OPEN) -> immediate fail-over!
+        } else if (electrifiedEmu && speedBlend > 0.0) {
+            // Regen unavailable (disconnect / TTL expired / gen mismatch / breaker OPEN / no energized motors) -> immediate fail-over!
             ovFadeFactor = 0.0;
             regenFadedOrFailed = true;
+        } else if (!electrifiedEmu) {
+            ovFadeFactor = 0.0;
+            regenFadedOrFailed = false;
         }
 
         if (regenFadedOrFailed && (st.prevRegenActive || speedBps >= minRegenSpeed)) {

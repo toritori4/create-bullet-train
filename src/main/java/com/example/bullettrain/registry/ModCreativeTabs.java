@@ -26,6 +26,8 @@ public final class ModCreativeTabs {
                         output.accept(ModItems.HIGH_SPEED_BOGEY.get());
                         output.accept(ModItems.PASSIVE_TILTING_BOGEY.get());
                         output.accept(ModItems.ACTIVE_TILTING_BOGEY.get());
+                        output.accept(ModItems.PANTOGRAPH.get());
+                        output.accept(ModItems.TRACTION_MOTOR.get());
                         output.accept(ModItems.BOGEY_PANTOGRAPH.get());
                         output.accept(ModItems.TRAIN_COMPUTER.get());
                         output.accept(ModItems.COMPACT_UPS.get());

@@ -4,6 +4,8 @@ import com.example.bullettrain.CreateBulletTrain;
 import com.example.bullettrain.rollingstock.BogeyPantographBlockEntity;
 import com.example.bullettrain.rollingstock.BulletTrainBogeyBlockEntity;
 import com.example.bullettrain.rollingstock.CompactUpsBlockEntity;
+import com.example.bullettrain.rollingstock.PantographBlockEntity;
+import com.example.bullettrain.rollingstock.TractionMotorBlockEntity;
 import com.example.bullettrain.rollingstock.TrainComputerBlockEntity;
 import com.example.bullettrain.track.HighSpeedTrackBlockEntity;
 import com.example.bullettrain.track.TransponderBlockEntity;
@@ -49,6 +51,26 @@ public final class ModBlockEntities {
                     () -> BlockEntityType.Builder.of(
                             BogeyPantographBlockEntity::new,
                             ModBlocks.BOGEY_PANTOGRAPH.get()
+                    ).build(null)
+            );
+
+    @SuppressWarnings("DataFlowIssue")
+    public static final Supplier<BlockEntityType<PantographBlockEntity>> PANTOGRAPH =
+            BLOCK_ENTITIES.register(
+                    "pantograph",
+                    () -> BlockEntityType.Builder.of(
+                            PantographBlockEntity::new,
+                            ModBlocks.PANTOGRAPH.get()
+                    ).build(null)
+            );
+
+    @SuppressWarnings("DataFlowIssue")
+    public static final Supplier<BlockEntityType<TractionMotorBlockEntity>> TRACTION_MOTOR =
+            BLOCK_ENTITIES.register(
+                    "traction_motor",
+                    () -> BlockEntityType.Builder.of(
+                            TractionMotorBlockEntity::new,
+                            ModBlocks.TRACTION_MOTOR.get()
                     ).build(null)
             );
 

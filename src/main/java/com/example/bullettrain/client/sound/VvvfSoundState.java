@@ -3,19 +3,21 @@ package com.example.bullettrain.client.sound;
 import net.minecraft.util.Mth;
 
 /**
- * Pure deterministic 4-Layer VVVF Client Sound State Machine (Spec v1.2 §4.7; Probe Report §3.3; {@code 2B-T3}).
+ * Pure deterministic 4-Layer VVVF Client Sound State Machine (Spec v1.2 §4.7; Phase 2 {@code 2B-T3};
+ * Phase 3 Stage 3A §1.4 M-car-only spatial gating {@code 3A-T3}).
  *
  * <p>Strictly obeys OpenAL {@code SoundEngine#calculatePitch} bounds ({@code [0.55f, 1.95f]} inside
  * {@code [0.5f, 2.0f]}) via multi-band crossfading so no layer ever clips at pitch boundaries:
  * <ol>
- *   <li><b>Layer 1 — Inverter Magnetostrictive Tone (Traction &amp; Regen ONLY):</b> 3-band crossfade
- *       ({@code ASYNC -> SYNC_MULTI -> ONE_PULSE}). Immediately cuts to {@code volume = 0.0f} in 1 tick
- *       during coasting, CEE disconnect, dead-section, or regen failure, and ramps smoothly on re-energization.</li>
- *   <li><b>Layer 2 — Traction Motor &amp; Gear Whine (All speeds >= 0.5 b/s, INCLUDING coasting):</b>
- *       2-band crossfade ({@code GEAR_LOW -> GEAR_HIGH}) with continuous speed-proportional pitch.</li>
- *   <li><b>Layer 3 — Line-Loss / Breaker Transient &amp; Re-Excitation Ramp:</b> edge-triggered on
- *       {@code hvEnergized} falling/rising transitions.</li>
- *   <li><b>Layer 4 — Underfloor Blower, High-Speed Aero Wind (&gt; 55 b/s), and Tunnel Rumble / Entry Boom.</b></li>
+ *   <li><b>Layer 1 — Inverter Magnetostrictive Tone (M-Car + Energized + Traction/Regen ONLY):</b> 3-band
+ *       crossfade ({@code ASYNC -> SYNC_MULTI -> ONE_PULSE}). Strictly {@code 0.0f} on T-cars, non-electrified
+ *       cars, coasting, CEE disconnect, dead-section, or unit tie-open isolation.</li>
+ *   <li><b>Layer 2 — Traction Motor &amp; Gear Whine (M-Car ONLY, speed &gt;= 0.5 b/s including coasting):</b>
+ *       2-band crossfade ({@code GEAR_LOW -> GEAR_HIGH}); strictly {@code 0.0f} on T-cars and non-electrified cars.</li>
+ *   <li><b>Layer 3 — Line-Loss / Breaker Transient &amp; Re-Excitation Ramp (M-Car ONLY):</b> edge-triggered on
+ *       {@code unitEnergized} falling/rising transitions.</li>
+ *   <li><b>Layer 4 — Split Underfloor Blower (M-Car + Energized ONLY) vs High-Speed Aero Wind (&gt; 55 b/s)
+ *       &amp; Tunnel Rumble (ALL carriages: M-cars, T-cars, and non-electrified cars).</b></li>
  * </ol>
  */
 public final class VvvfSoundState {
@@ -54,6 +56,10 @@ public final class VvvfSoundState {
             float gearLowPitch,
             float gearHighVol,
             float gearHighPitch,
+            float blowerVol,
+            float blowerPitch,
+            float aeroVol,
+            float aeroPitch,
             float blowerAeroVol,
             float blowerAeroPitch,
             float tunnelVol,
@@ -74,6 +80,9 @@ public final class VvvfSoundState {
     private int disconnectCountdown;
     private float smoothedTunnelMix;
 
+    /**
+     * Backward-compatible Phase 2B tick entrypoint (assumes M-car).
+     */
     public FrameOutput tick(
             VvvfSoundProfile profile,
             float speedBps,
@@ -83,34 +92,57 @@ public final class VvvfSoundState {
             boolean inTunnel,
             float tunnelPressureNorm
     ) {
+        return tick(profile, speedBps, tractionRatio, regenRatio, true, hvEnergized, inTunnel, tunnelPressureNorm);
+    }
+
+    /**
+     * Stage 3A per-carriage tick separating M-car motor/inverter/gear/blower layers from universal
+     * aero-wind &amp; tunnel-rumble layers.
+     */
+    public FrameOutput tick(
+            VvvfSoundProfile profile,
+            float speedBps,
+            float tractionRatio,
+            float regenRatio,
+            boolean hasTractionMotor,
+            boolean unitEnergized,
+            boolean inTunnel,
+            float tunnelPressureNorm
+    ) {
         float v = Math.max(0.0f, speedBps);
         float tract = Mth.clamp(tractionRatio, 0.0f, 1.0f);
         float regen = Mth.clamp(regenRatio, 0.0f, 1.0f);
         float powerRatio = Math.max(tract, regen);
-        boolean inverterActive = hvEnergized && powerRatio > 0.01f;
+        boolean effectiveEnergized = hasTractionMotor && unitEnergized;
+        boolean inverterActive = effectiveEnergized && powerRatio > 0.01f;
 
-        // Layer 3: Edge detection on CEE energization transitions (breaker cut / re-excitation ramp)
-        if (!initialized) {
-            prevEnergized = hvEnergized;
+        // Layer 3: Edge detection on M-car unit energization transitions
+        if (!hasTractionMotor) {
+            prevEnergized = false;
+            initialized = false;
+            reEnergizeCountdown = 0;
+            disconnectCountdown = 0;
+        } else if (!initialized) {
+            prevEnergized = effectiveEnergized;
             initialized = true;
         } else {
-            if (prevEnergized && !hvEnergized) {
+            if (prevEnergized && !effectiveEnergized) {
                 disconnectCountdown = DISCONNECT_TRANSIENT_TICKS;
                 reEnergizeCountdown = 0;
-            } else if (!prevEnergized && hvEnergized) {
+            } else if (!prevEnergized && effectiveEnergized) {
                 reEnergizeCountdown = RE_ENERGIZE_RAMP_TICKS;
                 disconnectCountdown = 0;
             }
-            prevEnergized = hvEnergized;
+            prevEnergized = effectiveEnergized;
         }
 
-        boolean disconnectTransient = disconnectCountdown > 0;
+        boolean disconnectTransient = hasTractionMotor && disconnectCountdown > 0;
         if (disconnectCountdown > 0) {
             disconnectCountdown--;
         }
 
         float reEnergizeRamp = 1.0f;
-        if (reEnergizeCountdown > 0) {
+        if (hasTractionMotor && reEnergizeCountdown > 0) {
             reEnergizeRamp = Mth.clamp(
                     1.0f - ((float) reEnergizeCountdown / (float) RE_ENERGIZE_RAMP_TICKS),
                     0.15f,
@@ -120,7 +152,7 @@ public final class VvvfSoundState {
         }
 
         // ---------------------------------------------------------------------
-        // Layer 1: VVVF Inverter (strictly 0.0f during coasting, disconnect, or regen failure!)
+        // Layer 1: VVVF Inverter (M-car + energized + traction/regen ONLY!)
         // ---------------------------------------------------------------------
         InverterMode mode = InverterMode.OFF;
         float asyncVol = 0.0f;
@@ -161,7 +193,7 @@ public final class VvvfSoundState {
         float inverterTotalVol = inverterActive ? (asyncVol + syncVol + onePulseVol) : 0.0f;
 
         // ---------------------------------------------------------------------
-        // Layer 2: Traction Motor & Gear Whine (speed-proportional INCLUDING coasting & disconnect!)
+        // Layer 2: Traction Motor & Gear Whine (M-car ONLY; strictly 0.0 on T-cars & non-electrified!)
         // ---------------------------------------------------------------------
         float gearLowVol = 0.0f;
         float gearHighVol = 0.0f;
@@ -169,9 +201,8 @@ public final class VvvfSoundState {
         float gearHighPitch = clampPitch(0.60f + (Math.max(0.0f, v - 18.0f) / 72.0f) * 1.30f);
         float gearEffectivePitch = clampPitch(0.55f + Mth.clamp(v / 80.0f, 0.0f, 1.0f) * 1.35f);
 
-        if (v >= 0.5f) {
+        if (hasTractionMotor && v >= 0.5f) {
             float speedGain = profile.gearGain() * Mth.clamp(v / 18.0f, 0.12f, 1.0f);
-            // Crossfade smoothly between gear_low (0.5..32 b/s) and gear_high (22..90 b/s)
             float hiWeight = Mth.clamp((v - 22.0f) / 10.0f, 0.0f, 1.0f);
             gearLowVol = speedGain * (1.0f - hiWeight);
             gearHighVol = speedGain * hiWeight;
@@ -179,15 +210,19 @@ public final class VvvfSoundState {
         float gearTotalVol = gearLowVol + gearHighVol;
 
         // ---------------------------------------------------------------------
-        // Layer 4: Underfloor Blower + High-Speed Aero Wind (> 55 b/s) + Tunnel Rumble / Boom
+        // Layer 4: Split Underfloor Blower (M-car + energized ONLY) vs Aero Wind & Tunnel (ALL cars)
         // ---------------------------------------------------------------------
-        float blowerVol = hvEnergized ? 0.14f : 0.0f;
+        float blowerVol = effectiveEnergized ? 0.14f : 0.0f;
+        float blowerPitch = clampPitch(0.85f + Mth.clamp(powerRatio, 0.0f, 1.0f) * 0.25f);
+
         float aeroThreshold = profile.aeroThresholdBps();
         float aeroVol = v > aeroThreshold
                 ? Mth.clamp((v - aeroThreshold) / 30.0f, 0.0f, 1.0f) * 0.72f
                 : 0.0f;
+        float aeroPitch = clampPitch(0.75f + Mth.clamp(v / 85.0f, 0.0f, 1.0f) * 0.95f);
+
         float blowerAeroVol = Mth.clamp(blowerVol + aeroVol, 0.0f, 1.0f);
-        float blowerAeroPitch = clampPitch(0.75f + Mth.clamp(v / 85.0f, 0.0f, 1.0f) * 0.95f);
+        float blowerAeroPitch = aeroPitch;
 
         float targetTunnelMix = inTunnel ? 1.0f : 0.0f;
         smoothedTunnelMix = 0.35f * targetTunnelMix + 0.65f * smoothedTunnelMix;
@@ -216,6 +251,10 @@ public final class VvvfSoundState {
                 gearLowPitch,
                 gearHighVol,
                 gearHighPitch,
+                blowerVol,
+                blowerPitch,
+                aeroVol,
+                aeroPitch,
                 blowerAeroVol,
                 blowerAeroPitch,
                 tunnelVol,
@@ -227,10 +266,8 @@ public final class VvvfSoundState {
 
     private static float computeAsyncPitch(VvvfSoundProfile profile, float speedBps) {
         if (profile.steppedScale()) {
-            // Classic GTO stepped musical scale (8 discrete steps across async band)
             float norm = Mth.clamp(speedBps / Math.max(1.0f, profile.asyncMaxSpeedBps()), 0.0f, 1.0f);
             int step = Math.min(7, (int) Math.floor(norm * 8.0f));
-            // Semitone intervals approximating iconic GTO ascending intervals
             float[] mults = {1.0f, 1.06f, 1.122f, 1.189f, 1.335f, 1.498f, 1.682f, 1.888f};
             return profile.asyncBasePitch() * mults[step];
         }

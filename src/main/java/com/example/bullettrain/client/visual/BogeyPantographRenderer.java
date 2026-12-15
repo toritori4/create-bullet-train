@@ -1,6 +1,6 @@
 package com.example.bullettrain.client.visual;
 
-import com.example.bullettrain.rollingstock.BogeyPantographBlockEntity;
+import com.example.bullettrain.rollingstock.PantographBlockEntity;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.simibubi.create.foundation.blockEntity.renderer.SafeBlockEntityRenderer;
 import dev.engine_room.flywheel.api.visualization.VisualizationManager;
@@ -13,14 +13,14 @@ import net.minecraft.world.level.block.Blocks;
 /**
  * Fallback {@link SafeBlockEntityRenderer} for {@link BogeyPantographBlockEntity} when Flywheel is disabled.
  */
-public final class BogeyPantographRenderer extends SafeBlockEntityRenderer<BogeyPantographBlockEntity> {
+public final class BogeyPantographRenderer<T extends PantographBlockEntity> extends SafeBlockEntityRenderer<T> {
 
     public BogeyPantographRenderer(BlockEntityRendererProvider.Context context) {
     }
 
     @Override
     protected void renderSafe(
-            BogeyPantographBlockEntity be,
+            T be,
             float partialTicks,
             PoseStack ms,
             MultiBufferSource buffer,

@@ -33,7 +33,12 @@ public record SyncCarriageVisualPayload(
         boolean inTunnel,
         float tunnelPressureNorm,
         String soundProfile,
-        int vvvfRecordRunNo
+        int vvvfRecordRunNo,
+        boolean hasTractionMotor,
+        boolean unitEnergized,
+        float motorOffsetX,
+        float motorOffsetY,
+        float motorOffsetZ
 ) implements CustomPacketPayload {
 
     public static final Type<SyncCarriageVisualPayload> TYPE = new Type<>(
@@ -67,6 +72,11 @@ public record SyncCarriageVisualPayload(
         buf.writeFloat(payload.tunnelPressureNorm);
         buf.writeUtf(payload.soundProfile != null ? payload.soundProfile : "vvvf_sic_hsr", 64);
         buf.writeVarInt(payload.vvvfRecordRunNo);
+        buf.writeBoolean(payload.hasTractionMotor);
+        buf.writeBoolean(payload.unitEnergized);
+        buf.writeFloat(payload.motorOffsetX);
+        buf.writeFloat(payload.motorOffsetY);
+        buf.writeFloat(payload.motorOffsetZ);
     }
 
     private static SyncCarriageVisualPayload decode(RegistryFriendlyByteBuf buf) {
@@ -88,7 +98,12 @@ public record SyncCarriageVisualPayload(
                 buf.readBoolean(),
                 buf.readFloat(),
                 buf.readUtf(64),
-                buf.readVarInt()
+                buf.readVarInt(),
+                buf.readBoolean(),
+                buf.readBoolean(),
+                buf.readFloat(),
+                buf.readFloat(),
+                buf.readFloat()
         );
     }
 }

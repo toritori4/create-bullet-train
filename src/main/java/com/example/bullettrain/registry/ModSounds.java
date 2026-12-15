@@ -21,6 +21,8 @@ public final class ModSounds {
     public static final DeferredHolder<SoundEvent, SoundEvent> GEAR_LOW = register("vvvf.gear_low");
     public static final DeferredHolder<SoundEvent, SoundEvent> GEAR_HIGH = register("vvvf.gear_high");
     public static final DeferredHolder<SoundEvent, SoundEvent> BLOWER_AERO = register("vvvf.blower_aero");
+    public static final DeferredHolder<SoundEvent, SoundEvent> BLOWER = register("vvvf.blower");
+    public static final DeferredHolder<SoundEvent, SoundEvent> AERO_WIND = register("vvvf.aero_wind");
     public static final DeferredHolder<SoundEvent, SoundEvent> TUNNEL_RUMBLE = register("vvvf.tunnel_rumble");
 
     private ModSounds() {

@@ -6,6 +6,8 @@ import com.example.bullettrain.rollingstock.BogeyPantographBlock;
 import com.example.bullettrain.rollingstock.BogeyTier;
 import com.example.bullettrain.rollingstock.BulletTrainBogeyBlock;
 import com.example.bullettrain.rollingstock.CompactUpsBlock;
+import com.example.bullettrain.rollingstock.PantographBlock;
+import com.example.bullettrain.rollingstock.TractionMotorBlock;
 import com.example.bullettrain.rollingstock.TrainComputerBlock;
 import com.example.bullettrain.track.HighSpeedTrackBlock;
 import com.example.bullettrain.track.ModTrackMaterials;
@@ -71,6 +73,23 @@ public final class ModBlocks {
                     .strength(1.5f, 4.0f)
                     .sound(SoundType.METAL)
                     .noOcclusion())
+    );
+
+    public static final DeferredBlock<PantographBlock> PANTOGRAPH = BLOCKS.register(
+            "pantograph",
+            () -> new PantographBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.METAL)
+                    .strength(1.5f, 4.0f)
+                    .sound(SoundType.METAL)
+                    .noOcclusion())
+    );
+
+    public static final DeferredBlock<TractionMotorBlock> TRACTION_MOTOR = BLOCKS.register(
+            "traction_motor",
+            () -> new TractionMotorBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.COLOR_LIGHT_GRAY)
+                    .strength(2.5f, 6.0f)
+                    .sound(SoundType.METAL))
     );
 
     public static final DeferredBlock<TrainComputerBlock> TRAIN_COMPUTER = BLOCKS.register(

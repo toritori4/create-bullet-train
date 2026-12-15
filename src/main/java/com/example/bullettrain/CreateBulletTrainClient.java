@@ -50,6 +50,11 @@ public class CreateBulletTrainClient {
                     .skipVanillaRender(be -> true)
                     .apply();
 
+            SimpleBlockEntityVisualizer.builder(ModBlockEntities.PANTOGRAPH.get())
+                    .factory(BogeyPantographVisual::new)
+                    .skipVanillaRender(be -> true)
+                    .apply();
+
             ClientTrackUiHook.registerOpener(ClientTrackInteractionHandler::openCantConfig);
             ClientTrackInteractionHandler.register();
             ClientVvvfSoundManager.register();
@@ -65,5 +70,6 @@ public class CreateBulletTrainClient {
         event.registerBlockEntityRenderer(ModBlockEntities.HIGH_SPEED_TRACK.get(), HighSpeedTrackRenderer::new);
         event.registerBlockEntityRenderer(ModBlockEntities.BULLET_TRAIN_BOGEY.get(), BogeyBlockEntityRenderer::new);
         event.registerBlockEntityRenderer(ModBlockEntities.BOGEY_PANTOGRAPH.get(), BogeyPantographRenderer::new);
+        event.registerBlockEntityRenderer(ModBlockEntities.PANTOGRAPH.get(), BogeyPantographRenderer::new);
     }
 }

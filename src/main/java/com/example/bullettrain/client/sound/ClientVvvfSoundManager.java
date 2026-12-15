@@ -22,14 +22,23 @@ import net.minecraft.client.sounds.SoundManager;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.common.NeoForge;
+import org.joml.Vector3d;
 
 /**
- * Client-only 4-layer VVVF sound coordinator (ZERO server audio overhead, ZERO {@code BlockState} writes).
+ * Client-only M-car-gated 3D VVVF sound coordinator (ZERO server audio overhead, ZERO {@code BlockState} writes;
+ * Phase 2 {@code 2B-T3}, Phase 3 Stage 3A §1.4 {@code 3A-T3}).
  *
- * <p>Reads piggybacked propulsion/regen/tunnel/profile telemetry from {@link ClientCarriageVisualCache},
- * ticks one {@link VvvfSoundState} per audible carriage {@link ClientSubLevel}, drives 7 looping
- * {@link VvvfLayerSoundInstance} channels through {@link SoundManager}, and optionally records live
- * {@code 2B-T3} client state-transition telemetry CSVs when {@code vvvfRecordRunNo > 0}.
+ * <p>Per-carriage instantiation policy:
+ * <ul>
+ *   <li><b>M-car ({@code hasTractionMotor == true}):</b> instantiates all 8 looping layers — 3 inverter bands
+ *       ({@code async}, {@code sync}, {@code onepulse}), 2 gear bands ({@code gear_low}, {@code gear_high}),
+ *       1 underfloor motor blower ({@code blower}) tracked in 3D at {@code renderPose() + motorLocalOffset},
+ *       plus 2 ambient layers ({@code aero_wind}, {@code tunnel_rumble}) at {@code renderPose().position()}.</li>
+ *   <li><b>T-car ({@code hasTractionMotor == false}) &amp; {@code NON_ELECTRIFIED} car:</b> NEVER creates or
+ *       plays any of the 6 motor/inverter/gear/blower {@link VvvfLayerSoundInstance} channels (strictly {@code 0.0}
+ *       volume &amp; saves 6 OpenAL channels per trailer car); instantiates ONLY {@code aero_wind} and
+ *       {@code tunnel_rumble}.</li>
+ * </ul>
  */
 public final class ClientVvvfSoundManager {
 
@@ -38,62 +47,120 @@ public final class ClientVvvfSoundManager {
                     + "phase_tag,inverter_mode,inverter_vol,inverter_pitch,gear_vol,gear_pitch,"
                     + "blower_aero_vol,tunnel_vol,disconnect_transient,re_energize_ramp,server_overhead_ms";
 
+    public static final String STAGE3A_CSV_HEADER =
+            "client_tick,sublevel_id,car_role,propulsion_mode,has_traction_motor,unit_energized,"
+                    + "sound_profile,speed_bps,traction_ratio,regen_ratio,in_tunnel,phase_tag,"
+                    + "motor_layers_instantiated,motor_offset_x,motor_offset_y,motor_offset_z,"
+                    + "sound_pos_x,sound_pos_y,sound_pos_z,"
+                    + "inverter_mode,inverter_vol,inverter_pitch,gear_vol,gear_pitch,"
+                    + "blower_vol,aero_vol,tunnel_vol,disconnect_transient,re_energize_ramp,server_overhead_ms";
+
     private static final double MAX_AUDIBLE_DIST_SQ = 72.0 * 72.0;
 
     private static final class CarriageAudioRig {
         final UUID subLevelId;
+        final boolean motorLayersInstantiated;
         final VvvfSoundState state = new VvvfSoundState();
-        final VvvfLayerSoundInstance asyncLayer;
-        final VvvfLayerSoundInstance syncLayer;
-        final VvvfLayerSoundInstance onePulseLayer;
-        final VvvfLayerSoundInstance gearLowLayer;
-        final VvvfLayerSoundInstance gearHighLayer;
-        final VvvfLayerSoundInstance blowerAeroLayer;
+        @Nullable final VvvfLayerSoundInstance asyncLayer;
+        @Nullable final VvvfLayerSoundInstance syncLayer;
+        @Nullable final VvvfLayerSoundInstance onePulseLayer;
+        @Nullable final VvvfLayerSoundInstance gearLowLayer;
+        @Nullable final VvvfLayerSoundInstance gearHighLayer;
+        @Nullable final VvvfLayerSoundInstance blowerLayer;
+        final VvvfLayerSoundInstance aeroLayer;
         final VvvfLayerSoundInstance tunnelLayer;
 
-        CarriageAudioRig(UUID subLevelId, double x, double y, double z, SoundManager sm) {
+        CarriageAudioRig(
+                UUID subLevelId,
+                boolean hasTractionMotor,
+                double baseX,
+                double baseY,
+                double baseZ,
+                double motorWorldX,
+                double motorWorldY,
+                double motorWorldZ,
+                float motorOffX,
+                float motorOffY,
+                float motorOffZ,
+                SoundManager sm
+        ) {
             this.subLevelId = subLevelId;
-            this.asyncLayer = new VvvfLayerSoundInstance(ModSounds.VVVF_ASYNC.get(), subLevelId, x, y, z);
-            this.syncLayer = new VvvfLayerSoundInstance(ModSounds.VVVF_SYNC.get(), subLevelId, x, y, z);
-            this.onePulseLayer = new VvvfLayerSoundInstance(ModSounds.VVVF_ONEPULSE.get(), subLevelId, x, y, z);
-            this.gearLowLayer = new VvvfLayerSoundInstance(ModSounds.GEAR_LOW.get(), subLevelId, x, y, z);
-            this.gearHighLayer = new VvvfLayerSoundInstance(ModSounds.GEAR_HIGH.get(), subLevelId, x, y, z);
-            this.blowerAeroLayer = new VvvfLayerSoundInstance(ModSounds.BLOWER_AERO.get(), subLevelId, x, y, z);
-            this.tunnelLayer = new VvvfLayerSoundInstance(ModSounds.TUNNEL_RUMBLE.get(), subLevelId, x, y, z);
-            sm.play(asyncLayer);
-            sm.play(syncLayer);
-            sm.play(onePulseLayer);
-            sm.play(gearLowLayer);
-            sm.play(gearHighLayer);
-            sm.play(blowerAeroLayer);
+            this.motorLayersInstantiated = hasTractionMotor;
+            if (hasTractionMotor) {
+                this.asyncLayer = new VvvfLayerSoundInstance(ModSounds.VVVF_ASYNC.get(), subLevelId, motorWorldX, motorWorldY, motorWorldZ, true, motorOffX, motorOffY, motorOffZ);
+                this.syncLayer = new VvvfLayerSoundInstance(ModSounds.VVVF_SYNC.get(), subLevelId, motorWorldX, motorWorldY, motorWorldZ, true, motorOffX, motorOffY, motorOffZ);
+                this.onePulseLayer = new VvvfLayerSoundInstance(ModSounds.VVVF_ONEPULSE.get(), subLevelId, motorWorldX, motorWorldY, motorWorldZ, true, motorOffX, motorOffY, motorOffZ);
+                this.gearLowLayer = new VvvfLayerSoundInstance(ModSounds.GEAR_LOW.get(), subLevelId, motorWorldX, motorWorldY, motorWorldZ, true, motorOffX, motorOffY, motorOffZ);
+                this.gearHighLayer = new VvvfLayerSoundInstance(ModSounds.GEAR_HIGH.get(), subLevelId, motorWorldX, motorWorldY, motorWorldZ, true, motorOffX, motorOffY, motorOffZ);
+                this.blowerLayer = new VvvfLayerSoundInstance(ModSounds.BLOWER.get(), subLevelId, motorWorldX, motorWorldY, motorWorldZ, true, motorOffX, motorOffY, motorOffZ);
+                sm.play(asyncLayer);
+                sm.play(syncLayer);
+                sm.play(onePulseLayer);
+                sm.play(gearLowLayer);
+                sm.play(gearHighLayer);
+                sm.play(blowerLayer);
+            } else {
+                // T-cars and NON_ELECTRIFIED cars NEVER instantiate or play motor/VVVF/gear/blower channels!
+                this.asyncLayer = null;
+                this.syncLayer = null;
+                this.onePulseLayer = null;
+                this.gearLowLayer = null;
+                this.gearHighLayer = null;
+                this.blowerLayer = null;
+            }
+            this.aeroLayer = new VvvfLayerSoundInstance(ModSounds.AERO_WIND.get(), subLevelId, baseX, baseY, baseZ);
+            this.tunnelLayer = new VvvfLayerSoundInstance(ModSounds.TUNNEL_RUMBLE.get(), subLevelId, baseX, baseY, baseZ);
+            sm.play(aeroLayer);
             sm.play(tunnelLayer);
         }
 
-        void apply(VvvfSoundState.FrameOutput frame) {
-            asyncLayer.updateTargets(frame.asyncVol(), frame.asyncPitch());
-            syncLayer.updateTargets(frame.syncVol(), frame.syncPitch());
-            onePulseLayer.updateTargets(frame.onePulseVol(), frame.onePulsePitch());
-            gearLowLayer.updateTargets(frame.gearLowVol(), frame.gearLowPitch());
-            gearHighLayer.updateTargets(frame.gearHighVol(), frame.gearHighPitch());
-            blowerAeroLayer.updateTargets(frame.blowerAeroVol(), frame.blowerAeroPitch());
+        void apply(VvvfSoundState.FrameOutput frame, float motorOffX, float motorOffY, float motorOffZ) {
+            if (motorLayersInstantiated) {
+                if (asyncLayer != null) {
+                    asyncLayer.updateLocalOffset(motorOffX, motorOffY, motorOffZ);
+                    asyncLayer.updateTargets(frame.asyncVol(), frame.asyncPitch());
+                }
+                if (syncLayer != null) {
+                    syncLayer.updateLocalOffset(motorOffX, motorOffY, motorOffZ);
+                    syncLayer.updateTargets(frame.syncVol(), frame.syncPitch());
+                }
+                if (onePulseLayer != null) {
+                    onePulseLayer.updateLocalOffset(motorOffX, motorOffY, motorOffZ);
+                    onePulseLayer.updateTargets(frame.onePulseVol(), frame.onePulsePitch());
+                }
+                if (gearLowLayer != null) {
+                    gearLowLayer.updateLocalOffset(motorOffX, motorOffY, motorOffZ);
+                    gearLowLayer.updateTargets(frame.gearLowVol(), frame.gearLowPitch());
+                }
+                if (gearHighLayer != null) {
+                    gearHighLayer.updateLocalOffset(motorOffX, motorOffY, motorOffZ);
+                    gearHighLayer.updateTargets(frame.gearHighVol(), frame.gearHighPitch());
+                }
+                if (blowerLayer != null) {
+                    blowerLayer.updateLocalOffset(motorOffX, motorOffY, motorOffZ);
+                    blowerLayer.updateTargets(frame.blowerVol(), frame.blowerPitch());
+                }
+            }
+            aeroLayer.updateTargets(frame.aeroVol(), frame.aeroPitch());
             tunnelLayer.updateTargets(frame.tunnelVol(), frame.tunnelPitch());
         }
 
         void stopAll(SoundManager sm) {
-            asyncLayer.requestStop();
-            syncLayer.requestStop();
-            onePulseLayer.requestStop();
-            gearLowLayer.requestStop();
-            gearHighLayer.requestStop();
-            blowerAeroLayer.requestStop();
-            tunnelLayer.requestStop();
-            sm.stop(asyncLayer);
-            sm.stop(syncLayer);
-            sm.stop(onePulseLayer);
-            sm.stop(gearLowLayer);
-            sm.stop(gearHighLayer);
-            sm.stop(blowerAeroLayer);
-            sm.stop(tunnelLayer);
+            stopOne(sm, asyncLayer);
+            stopOne(sm, syncLayer);
+            stopOne(sm, onePulseLayer);
+            stopOne(sm, gearLowLayer);
+            stopOne(sm, gearHighLayer);
+            stopOne(sm, blowerLayer);
+            stopOne(sm, aeroLayer);
+            stopOne(sm, tunnelLayer);
+        }
+
+        private static void stopOne(SoundManager sm, @Nullable VvvfLayerSoundInstance inst) {
+            if (inst != null) {
+                inst.requestStop();
+                sm.stop(inst);
+            }
         }
     }
 
@@ -152,7 +219,8 @@ public final class ClientVvvfSoundManager {
                 }
                 continue;
             }
-            var pos = csl.renderPose().position();
+            var pose = csl.renderPose();
+            var pos = pose.position();
             double dx = pos.x() - px;
             double dy = pos.y() - py;
             double dz = pos.z() - pz;
@@ -172,21 +240,49 @@ public final class ClientVvvfSoundManager {
                 continue;
             }
 
-            CarriageAudioRig rig = RIGS.computeIfAbsent(
-                    subId,
-                    id -> new CarriageAudioRig(id, pos.x(), pos.y(), pos.z(), sm)
-            );
+            CarriageAudioRig existing = RIGS.get(subId);
+            if (existing != null && existing.motorLayersInstantiated != vis.hasTractionMotor) {
+                existing.stopAll(sm);
+                RIGS.remove(subId);
+                existing = null;
+            }
+
+            Vector3d worldOff = pose.orientation().transform(new Vector3d(vis.motorOffsetX, vis.motorOffsetY, vis.motorOffsetZ));
+            double motorWorldX = pos.x() + worldOff.x;
+            double motorWorldY = pos.y() + worldOff.y;
+            double motorWorldZ = pos.z() + worldOff.z;
+
+            CarriageAudioRig rig = existing;
+            if (rig == null) {
+                rig = new CarriageAudioRig(
+                        subId,
+                        vis.hasTractionMotor,
+                        pos.x(),
+                        pos.y(),
+                        pos.z(),
+                        motorWorldX,
+                        motorWorldY,
+                        motorWorldZ,
+                        vis.motorOffsetX,
+                        vis.motorOffsetY,
+                        vis.motorOffsetZ,
+                        sm
+                );
+                RIGS.put(subId, rig);
+            }
+
             VvvfSoundProfile profile = VvvfSoundProfile.resolve(vis.soundProfile);
             VvvfSoundState.FrameOutput frame = rig.state.tick(
                     profile,
                     vis.speedBps,
                     vis.tractionRatio,
                     vis.regenRatio,
-                    vis.hvEnergized,
+                    vis.hasTractionMotor,
+                    vis.unitEnergized,
                     vis.inTunnel,
                     vis.tunnelPressureNorm
             );
-            rig.apply(frame);
+            rig.apply(frame, vis.motorOffsetX, vis.motorOffsetY, vis.motorOffsetZ);
 
             if (vis.vvvfRecordRunNo > 0 && subId.equals(closestRecordSub)) {
                 ensureRecorderOpen(vis.vvvfRecordRunNo, subId);
@@ -198,7 +294,6 @@ public final class ClientVvvfSoundManager {
             closeRecorder();
         }
 
-        // Prune rigs whose cache entries disappeared
         Iterator<Map.Entry<UUID, CarriageAudioRig>> it = RIGS.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<UUID, CarriageAudioRig> e = it.next();
@@ -265,7 +360,7 @@ public final class ClientVvvfSoundManager {
                     vis.speedBps,
                     vis.tractionRatio,
                     vis.regenRatio,
-                    vis.hvEnergized,
+                    vis.unitEnergized,
                     vis.inTunnel,
                     phaseTag,
                     f.inverterMode().wireName(),
@@ -289,7 +384,7 @@ public final class ClientVvvfSoundManager {
         if (vis.inTunnel) {
             return "tunnel";
         }
-        if (!vis.hvEnergized) {
+        if (!vis.unitEnergized) {
             return "disconnected";
         }
         if (vis.regenRatio > 0.01f) {
