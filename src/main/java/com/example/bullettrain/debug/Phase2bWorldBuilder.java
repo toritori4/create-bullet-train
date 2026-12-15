@@ -272,13 +272,12 @@ public final class Phase2bWorldBuilder {
                 BlockPos bp = new BlockPos(x, trackY - 1, trackZ);
                 var chunk = level.getChunk(x >> 4, cz);
                 if (!chunk.getBlockState(bp).isSolidRender(level, bp)) {
-                    chunk.setBlockState(bp, ballast, false);
+                    setBlockRawNoTick(chunk, bp, ballast);
                 }
-                // Place track directly into chunk without invoking TrackBlock#onPlace (which would
-                // enqueue 60,000 deferred LevelTicks TrackBlock#tick bombs on unloaded/non-ticking chunks).
+                // Write directly to LevelChunkSection without invoking BlockState#onPlace (which would
+                // schedule 60,000 deferred LevelTicks TrackBlock#tick bombs on unloaded/non-ticking chunks).
                 // Explicit TrackPropagator.onRailAdded below registers the full track into TrackGraph offline.
-                chunk.setBlockState(tp, trackState, false);
-                chunk.setUnsaved(true);
+                setBlockRawNoTick(chunk, tp, trackState);
             }
             // Connect cleanly to existing western track at startX - 1
             TrackPropagator.onRailAdded(level, new BlockPos(startX - 1, trackY, trackZ), trackState);
@@ -301,12 +300,12 @@ public final class Phase2bWorldBuilder {
             List<BlockPos> holders = new ArrayList<>();
             BlockPos anchorPos = new BlockPos(anchorX, holderY, trackZ);
             if (!level.getBlockState(anchorPos).is(rawHolder)) {
-                placeCatenaryMast(level, sd, holderState, anchorPos, trackY, trackZ, null);
+                placeCatenaryMastRawNoTick(level, sd, holderState, anchorPos, trackY, trackZ);
             }
             holders.add(anchorPos);
             for (int x = anchorX + 40; x <= startX + length - 10; x += 40) {
                 BlockPos hp = new BlockPos(x, holderY, trackZ);
-                placeCatenaryMast(level, sd, holderState, hp, trackY, trackZ, null);
+                placeCatenaryMastRawNoTick(level, sd, holderState, hp, trackY, trackZ);
                 holders.add(hp);
             }
             totalSpans += connectCatenaryChain(sd, holders);
@@ -316,6 +315,39 @@ public final class Phase2bWorldBuilder {
         sd.wireSimulationState.reloadLazyConnections();
         return "Extended 3 parallel ungen-halo corridors (z=-10,+10,+30) from x=" + startX + " to x=" + (startX + length)
                 + " (+" + totalSpans + " catenary spans; lateral +/-12 chunk halo kept ungenerated)";
+    }
+
+    private static void setBlockRawNoTick(net.minecraft.world.level.chunk.LevelChunk chunk, BlockPos pos, BlockState state) {
+        int secIdx = chunk.getSectionIndex(pos.getY());
+        chunk.getSection(secIdx).setBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15, state);
+        chunk.setUnsaved(true);
+    }
+
+    private static void placeCatenaryMastRawNoTick(
+            ServerLevel level,
+            InfrastructureSavedData sd,
+            BlockState holderState,
+            BlockPos holderPos,
+            int trackY,
+            int trackZ
+    ) {
+        setBlockRawNoTick(level.getChunk(holderPos.getX() >> 4, holderPos.getZ() >> 4), holderPos, holderState);
+        sd.registerOrUpdateNodes(holderPos, List.of(0));
+        int mastZ = trackZ + 4;
+        BlockState mast = Blocks.DEEPSLATE_BRICK_WALL.defaultBlockState();
+        BlockState arm = Blocks.IRON_BARS.defaultBlockState();
+        BlockPos fnd = new BlockPos(holderPos.getX(), trackY - 1, mastZ);
+        var mastChunk = level.getChunk(fnd.getX() >> 4, fnd.getZ() >> 4);
+        if (!mastChunk.getBlockState(fnd).isSolidRender(level, fnd)) {
+            setBlockRawNoTick(mastChunk, fnd, Blocks.SMOOTH_STONE.defaultBlockState());
+        }
+        for (int y = trackY; y <= holderPos.getY() + 1; y++) {
+            setBlockRawNoTick(mastChunk, new BlockPos(holderPos.getX(), y, mastZ), mast);
+        }
+        for (int z = Math.min(holderPos.getZ(), mastZ); z < Math.max(holderPos.getZ(), mastZ); z++) {
+            BlockPos ap = new BlockPos(holderPos.getX(), holderPos.getY() + 1, z);
+            setBlockRawNoTick(level.getChunk(ap.getX() >> 4, ap.getZ() >> 4), ap, arm);
+        }
     }
 
     private static void placeCatenaryMast(

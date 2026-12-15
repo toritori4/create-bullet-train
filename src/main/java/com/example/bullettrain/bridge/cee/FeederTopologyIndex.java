@@ -62,7 +62,7 @@ public final class FeederTopologyIndex {
                 && lastRebuildTick != Long.MIN_VALUE
                 && wireCount == lastWireCount
                 && nodeCount == lastNodeCount
-                && (currentTick - lastRebuildTick) < 20L) {
+                && (currentTick - lastRebuildTick) < 200L) {
             return;
         }
         rebuild(sd, solvedBuilder);
