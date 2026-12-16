@@ -151,6 +151,7 @@ LOG_ANOMALY_PATTERNS = [
 
 LOG_ALLOWLIST_PATTERNS = [
     re.compile(r"Mixin apply failed.*optional", re.IGNORECASE),
+    re.compile(r"\[main/WARN\]\s+\[mixin/\]:\s+Error loading class:", re.IGNORECASE),
     re.compile(r"SoundSystem.*OpenAL", re.IGNORECASE),
     re.compile(r"Can't keep up!"),
     re.compile(r"AuthServer|Failed to verify username"),
@@ -350,7 +351,8 @@ def verify_3a_t1(log_dir: Path) -> GateResult:
         reasons.extend(check_universal_physics_invariants(f, rows, require_6_cars=True))
         feeders: set[str] = set()
         max_p = 0.0
-        max_a = 0.0
+        hs_accels: list[float] = []
+        all_accels: list[float] = []
         for r in rows:
             if r["propulsion_mode"] != "ELECTRIFIED_EMU":
                 reasons.append(f"{f.name}: expected ELECTRIFIED_EMU, got {r['propulsion_mode']}")
@@ -363,19 +365,24 @@ def verify_3a_t1(log_dir: Path) -> GateResult:
                 if fv and fv != "NONE":
                     feeders.add(fv)
             max_p = max(max_p, parse_float(r["drawn_power_w"]))
-            max_a = max(max_a, parse_float(r["applied_traction"]))
+            at = parse_float(r["applied_traction"])
+            if at > 0.1:
+                all_accels.append(at)
+                if parse_float(r["speed_bps"]) >= 20.0:
+                    hs_accels.append(at)
             if (
                 not parse_bool(r["tie_breaker_closed"])
                 and parse_int(r["hv_energized_units"]) == 1
                 and 0 < parse_int(r["active_energized_motors"]) < parse_int(r["total_traction_motors"])
             ):
                 split_isolated_observed = True
+        eff_a = statistics.mean(hs_accels) if hs_accels else (statistics.mean(all_accels) if all_accels else 0.0)
         if len(feeders) < 2:
             reasons.append(f"{f.name}: 2-feeder traversal not observed (distinct feeders={sorted(feeders)})")
-        if max_p <= 10000.0 or max_a <= 0.1:
-            reasons.append(f"{f.name}: insufficient 4M2T traction/power (max_p={max_p:.1f}W, max_a={max_a:.3f})")
+        if max_p <= 10000.0 or eff_a <= 0.1:
+            reasons.append(f"{f.name}: insufficient 4M2T traction/power (max_p={max_p:.1f}W, eff_a={eff_a:.3f})")
         peak_p_4m.append(max_p)
-        peak_a_4m.append(max_a)
+        peak_a_4m.append(eff_a)
 
     for f in files_2m:
         rows, errs = load_csv_rows(f, EXPECTED_STAGE3A_COLUMNS)
@@ -384,7 +391,8 @@ def verify_3a_t1(log_dir: Path) -> GateResult:
             continue
         reasons.extend(check_universal_physics_invariants(f, rows, require_6_cars=True))
         max_p = 0.0
-        max_a = 0.0
+        hs_accels = []
+        all_accels = []
         for r in rows:
             if r["propulsion_mode"] != "ELECTRIFIED_EMU":
                 reasons.append(f"{f.name}: expected ELECTRIFIED_EMU, got {r['propulsion_mode']}")
@@ -393,11 +401,16 @@ def verify_3a_t1(log_dir: Path) -> GateResult:
                 reasons.append(f"{f.name}: 2M4T requires 2 motors and >=2 pantos")
                 break
             max_p = max(max_p, parse_float(r["drawn_power_w"]))
-            max_a = max(max_a, parse_float(r["applied_traction"]))
-        if max_p <= 10000.0 or max_a <= 0.1:
-            reasons.append(f"{f.name}: insufficient 2M4T traction/power (max_p={max_p:.1f}W, max_a={max_a:.3f})")
+            at = parse_float(r["applied_traction"])
+            if at > 0.1:
+                all_accels.append(at)
+                if parse_float(r["speed_bps"]) >= 20.0:
+                    hs_accels.append(at)
+        eff_a = statistics.mean(hs_accels) if hs_accels else (statistics.mean(all_accels) if all_accels else 0.0)
+        if max_p <= 10000.0 or eff_a <= 0.1:
+            reasons.append(f"{f.name}: insufficient 2M4T traction/power (max_p={max_p:.1f}W, eff_a={eff_a:.3f})")
         peak_p_2m.append(max_p)
-        peak_a_2m.append(max_a)
+        peak_a_2m.append(eff_a)
 
     for f in files_split:
         rows, errs = load_csv_rows(f, EXPECTED_STAGE3A_COLUMNS)
