@@ -7,6 +7,10 @@ import com.example.bullettrain.catenary.TrackPathTracer;
 import com.example.bullettrain.config.Phase3Config;
 import com.example.bullettrain.control.Phase0aOrchestrator;
 import com.example.bullettrain.item.CatenaryStringerState;
+import com.example.bullettrain.registry.ModBlocks;
+import com.example.bullettrain.track.CantEdgeConfig;
+import com.example.bullettrain.track.HighSpeedTrackSavedData;
+import com.example.bullettrain.track.ModTrackMaterials;
 import com.george_vi.electroenergetics.CEEBlocks;
 import com.george_vi.electroenergetics.CEEItems;
 import com.george_vi.electroenergetics.content.railway_electrification.catenary.CatenaryConnection;
@@ -15,8 +19,23 @@ import com.george_vi.electroenergetics.foundation.nodes.InWorldNode;
 import com.george_vi.electroenergetics.simulation.infrastructure.InfrastructureSavedData;
 import com.mojang.authlib.GameProfile;
 import com.mojang.brigadier.arguments.BoolArgumentType;
+import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.simibubi.create.Create;
+import com.simibubi.create.content.trains.graph.TrackEdge;
+import com.simibubi.create.content.trains.graph.TrackGraph;
+import com.simibubi.create.content.trains.graph.TrackNode;
+import com.simibubi.create.content.trains.graph.TrackNodeLocation;
+import com.simibubi.create.content.trains.track.BezierConnection;
+import com.simibubi.create.content.trains.track.TrackBlock;
+import com.simibubi.create.content.trains.track.TrackBlockEntity;
+import com.simibubi.create.content.trains.track.TrackMaterial;
+import com.simibubi.create.content.trains.track.TrackPropagator;
+import com.simibubi.create.content.trains.track.TrackShape;
+import net.createmod.catnip.data.Couple;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -164,6 +183,44 @@ public final class Phase3bCommands {
                                                                         .then(Commands.argument("y2", IntegerArgumentType.integer())
                                                                                 .then(Commands.argument("z2", IntegerArgumentType.integer())
                                                                                         .executes(ctx -> clearCorridor(
+                                                                                                ctx.getSource(),
+                                                                                                IntegerArgumentType.getInteger(ctx, "x1"),
+                                                                                                IntegerArgumentType.getInteger(ctx, "y1"),
+                                                                                                IntegerArgumentType.getInteger(ctx, "z1"),
+                                                                                                IntegerArgumentType.getInteger(ctx, "x2"),
+                                                                                                IntegerArgumentType.getInteger(ctx, "y2"),
+                                                                                                IntegerArgumentType.getInteger(ctx, "z2")
+                                                                                        )))))))))
+                                .then(Commands.literal("build_curve_spur")
+                                        .then(Commands.argument("start_x", IntegerArgumentType.integer())
+                                                .then(Commands.argument("y", IntegerArgumentType.integer())
+                                                        .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                                .then(Commands.argument("cant_deg", DoubleArgumentType.doubleArg(0.0, 12.0))
+                                                                        .executes(ctx -> buildCurveSpur(
+                                                                                ctx.getSource(),
+                                                                                IntegerArgumentType.getInteger(ctx, "start_x"),
+                                                                                IntegerArgumentType.getInteger(ctx, "y"),
+                                                                                IntegerArgumentType.getInteger(ctx, "z"),
+                                                                                DoubleArgumentType.getDouble(ctx, "cant_deg")
+                                                                        )))))))
+                                .then(Commands.literal("restore_straight")
+                                        .then(Commands.argument("start_x", IntegerArgumentType.integer())
+                                                .then(Commands.argument("y", IntegerArgumentType.integer())
+                                                        .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                                .executes(ctx -> restoreStraight(
+                                                                        ctx.getSource(),
+                                                                        IntegerArgumentType.getInteger(ctx, "start_x"),
+                                                                        IntegerArgumentType.getInteger(ctx, "y"),
+                                                                        IntegerArgumentType.getInteger(ctx, "z")
+                                                                ))))))
+                                .then(Commands.literal("link_holder")
+                                        .then(Commands.argument("x1", IntegerArgumentType.integer())
+                                                .then(Commands.argument("y1", IntegerArgumentType.integer())
+                                                        .then(Commands.argument("z1", IntegerArgumentType.integer())
+                                                                .then(Commands.argument("x2", IntegerArgumentType.integer())
+                                                                        .then(Commands.argument("y2", IntegerArgumentType.integer())
+                                                                                .then(Commands.argument("z2", IntegerArgumentType.integer())
+                                                                                        .executes(ctx -> linkHolders(
                                                                                                 ctx.getSource(),
                                                                                                 IntegerArgumentType.getInteger(ctx, "x1"),
                                                                                                 IntegerArgumentType.getInteger(ctx, "y1"),
@@ -523,6 +580,211 @@ public final class Phase3bCommands {
                 toRemoveSpans.size(), finalHolders
         )), true);
         return 1;
+    }
+
+    /**
+     * Temporarily replaces a straight +X corridor from {@code startX} onward with a continuous 2-edge
+     * 90-degree {@code HighSpeedTrackBlock} grand curve (R ~= 56-60 b, {@code cantDeg} continuous cant)
+     * plus +Z tangent runout so a 6-car EMU on the corridor can run {@code 3B-T1} curve verification live.
+     */
+    private int buildCurveSpur(CommandSourceStack source, int startX, int y, int z0, double cantDeg) {
+        ServerLevel level = source.getLevel();
+        net.minecraft.world.phys.AABB spurBox = new net.minecraft.world.phys.AABB(startX - 16, y - 4, z0 - 16, startX + 80, y + 12, z0 + 200);
+        if (CatenaryDeploymentService.isMovingTrainOccupyingCorridor(level, spurBox)) {
+            source.sendFailure(Component.literal("[Phase3B] Refused build_curve_spur while a train is moving."));
+            return 0;
+        }
+        TrackBlock hst = ModBlocks.HIGH_SPEED_TRACK.get();
+        TrackMaterial mat = ModTrackMaterials.HIGH_SPEED_SLAB;
+
+        // Load chunks covering the curve spur
+        for (int cx = (startX - 16) >> 4; cx <= (startX + 80) >> 4; cx++) {
+            for (int cz = (z0 - 16) >> 4; cz <= (z0 + 210) >> 4; cz++) {
+                level.getChunk(cx, cz, ChunkStatus.FULL, true);
+            }
+        }
+
+        // Disconnect straight +X continuation right after startX (startX+1..startX+24) so curve is the sole continuation
+        for (int x = startX + 1; x <= startX + 24; x++) {
+            BlockPos p = new BlockPos(x, y, z0);
+            if (!level.getBlockState(p).isAir()) {
+                level.setBlock(p, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+            }
+        }
+
+        // Convert approach segment (startX - 8 .. startX) to HighSpeedTrackBlock + build 2-edge 90-deg curve
+        BlockPos pStart = new BlockPos(startX, y, z0);
+        BlockPos pMid = new BlockPos(startX + 42, y, z0 + 18);
+        BlockPos pCurveEnd = new BlockPos(startX + 60, y, z0 + 60);
+        int runoutEndZ = z0 + 190;
+
+        for (int x = startX - 8; x <= startX; x++) {
+            BlockPos p = new BlockPos(x, y, z0);
+            level.setBlock(p.below(), Blocks.SMOOTH_STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
+            level.setBlock(p, hst.defaultBlockState()
+                    .setValue(TrackBlock.SHAPE, TrackShape.XO)
+                    .setValue(TrackBlock.HAS_BE, x == startX)
+                    .setValue(BlockStateProperties.WATERLOGGED, false), Block.UPDATE_ALL);
+        }
+
+        for (BlockPos ep : new BlockPos[]{pMid, pCurveEnd}) {
+            level.setBlock(ep.below(), Blocks.SMOOTH_STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
+            level.setBlock(ep, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+        }
+
+        connectCurveBezier(level, hst, mat, pStart, TrackShape.XO, new Vec3(1, 0, 0), pMid, TrackShape.PD, new Vec3(-1, 0, -1));
+        connectCurveBezier(level, hst, mat, pMid, TrackShape.PD, new Vec3(1, 0, 1), pCurveEnd, TrackShape.ZO, new Vec3(0, 0, -1));
+
+        for (int z = pCurveEnd.getZ() + 1; z <= runoutEndZ; z++) {
+            BlockPos p = new BlockPos(pCurveEnd.getX(), y, z);
+            level.setBlock(p.below(), Blocks.SMOOTH_STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
+            level.setBlock(p, hst.defaultBlockState()
+                    .setValue(TrackBlock.SHAPE, TrackShape.ZO)
+                    .setValue(TrackBlock.HAS_BE, false)
+                    .setValue(BlockStateProperties.WATERLOGGED, false), Block.UPDATE_ALL);
+        }
+
+        for (int x = startX - 8; x <= startX; x++) {
+            TrackPropagator.onRailAdded(level, new BlockPos(x, y, z0), level.getBlockState(new BlockPos(x, y, z0)));
+        }
+        TrackPropagator.onRailAdded(level, pMid, level.getBlockState(pMid));
+        TrackPropagator.onRailAdded(level, pCurveEnd, level.getBlockState(pCurveEnd));
+        for (int z = pCurveEnd.getZ() + 1; z <= runoutEndZ; z += 4) {
+            BlockPos p = new BlockPos(pCurveEnd.getX(), y, z);
+            TrackPropagator.onRailAdded(level, p, level.getBlockState(p));
+        }
+        TrackPropagator.onRailAdded(level, new BlockPos(pCurveEnd.getX(), y, runoutEndZ), level.getBlockState(new BlockPos(pCurveEnd.getX(), y, runoutEndZ)));
+
+        // Configure continuous cant on both curve edges via batch-apply
+        int configured = 0;
+        HighSpeedTrackSavedData cantData = HighSpeedTrackSavedData.get(level);
+        TrackGraph graph = Create.RAILWAYS.sided(level).getGraph(level, new TrackNodeLocation(Vec3.atBottomCenterOf(pMid)).in(level));
+        if (graph != null) {
+            TrackNode nStart = graph.locateNode(new TrackNodeLocation(Vec3.atBottomCenterOf(pStart)).in(level));
+            TrackNode nMid = graph.locateNode(new TrackNodeLocation(Vec3.atBottomCenterOf(pMid)).in(level));
+            if (nStart != null && nMid != null) {
+                TrackEdge e1 = graph.getConnectionsFrom(nStart).get(nMid);
+                if (e1 != null) {
+                    cantData.setEdgeCant(
+                            level,
+                            graph,
+                            e1,
+                            Math.toRadians(cantDeg),
+                            16.0,
+                            CantEdgeConfig.BoundaryMode.AUTO,
+                            true,
+                            false
+                    );
+                    configured = HighSpeedTrackSavedData.collectContinuousSameDirectionCurveEdges(graph, e1).size();
+                }
+            }
+        }
+
+        int finalConfigured = configured;
+        source.sendSuccess(() -> Component.literal(String.format(
+                Locale.ROOT,
+                "[Phase3B] Built R~56b %.1fdeg cant curve spur: start=%s mid=%s curveEnd=%s runoutEnd=(%d,%d,%d) cantEdges=%d",
+                cantDeg, pStart.toShortString(), pMid.toShortString(), pCurveEnd.toShortString(),
+                pCurveEnd.getX(), y, runoutEndZ, finalConfigured
+        )), true);
+        return 1;
+    }
+
+    private int restoreStraight(CommandSourceStack source, int startX, int y, int z0) {
+        ServerLevel level = source.getLevel();
+        net.minecraft.world.phys.AABB spurBox = new net.minecraft.world.phys.AABB(startX - 16, y - 4, z0 - 16, startX + 80, y + 12, z0 + 200);
+        if (CatenaryDeploymentService.isMovingTrainOccupyingCorridor(level, spurBox)) {
+            source.sendFailure(Component.literal("[Phase3B] Refused restore_straight while a train is moving."));
+            return 0;
+        }
+        Block rawTrack = BuiltInRegistries.BLOCK.get(ResourceLocation.fromNamespaceAndPath("create", "track"));
+        TrackBlock stdTrack = (TrackBlock) rawTrack;
+
+        BlockPos pStart = new BlockPos(startX, y, z0);
+        BlockPos pMid = new BlockPos(startX + 42, y, z0 + 18);
+        BlockPos pCurveEnd = new BlockPos(startX + 60, y, z0 + 60);
+        int runoutEndZ = z0 + 190;
+
+        for (BlockPos ep : new BlockPos[]{pStart, pMid, pCurveEnd}) {
+            level.setBlock(ep, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+        }
+        for (int z = pCurveEnd.getZ() + 1; z <= runoutEndZ; z++) {
+            level.setBlock(new BlockPos(pCurveEnd.getX(), y, z), Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+        }
+        BlockState straight = stdTrack.defaultBlockState()
+                .setValue(TrackBlock.SHAPE, TrackShape.XO)
+                .setValue(TrackBlock.HAS_BE, false)
+                .setValue(BlockStateProperties.WATERLOGGED, false);
+        for (int x = startX - 8; x <= startX + 24; x++) {
+            BlockPos p = new BlockPos(x, y, z0);
+            level.setBlock(p, straight, Block.UPDATE_ALL);
+        }
+        for (int x = startX - 9; x <= startX + 25; x += 4) {
+            BlockPos p = new BlockPos(x, y, z0);
+            TrackPropagator.onRailAdded(level, p, level.getBlockState(p));
+        }
+        source.sendSuccess(() -> Component.literal("[Phase3B] Restored straight +X track at startX=" + startX + " z=" + z0), true);
+        return 1;
+    }
+
+    private int linkHolders(CommandSourceStack source, int x1, int y1, int z1, int x2, int y2, int z2) {
+        ServerLevel level = source.getLevel();
+        InfrastructureSavedData sd = InfrastructureSavedData.load(level);
+        BlockPos a = new BlockPos(x1, y1, z1);
+        BlockPos b = new BlockPos(x2, y2, z2);
+        sd.registerOrUpdateNodes(a, List.of(0));
+        sd.registerOrUpdateNodes(b, List.of(0));
+        if (!sd.getAllCatenaryConnections().contains(new CatenaryConnection(a, b))) {
+            sd.connectCatenary(a, b);
+        }
+        sd.setDirty();
+        sd.wireSimulationState.reloadLazyConnections();
+        orchestrator.ceeBridge().forceRefreshFeederTopology(level);
+        source.sendSuccess(() -> Component.literal("[Phase3B] Linked catenary holders " + a.toShortString() + " <-> " + b.toShortString()), true);
+        return 1;
+    }
+
+    private static void connectCurveBezier(
+            ServerLevel level,
+            TrackBlock trackBlock,
+            TrackMaterial mat,
+            BlockPos pos1,
+            TrackShape shape1,
+            Vec3 axis1Raw,
+            BlockPos pos2,
+            TrackShape shape2,
+            Vec3 axis2Raw
+    ) {
+        BlockState s1 = trackBlock.defaultBlockState()
+                .setValue(TrackBlock.SHAPE, shape1)
+                .setValue(TrackBlock.HAS_BE, true)
+                .setValue(BlockStateProperties.WATERLOGGED, false);
+        BlockState s2 = trackBlock.defaultBlockState()
+                .setValue(TrackBlock.SHAPE, shape2)
+                .setValue(TrackBlock.HAS_BE, true)
+                .setValue(BlockStateProperties.WATERLOGGED, false);
+        level.setBlock(pos1, s1, Block.UPDATE_ALL);
+        level.setBlock(pos2, s2, Block.UPDATE_ALL);
+
+        Vec3 axis1 = axis1Raw.normalize();
+        Vec3 axis2 = axis2Raw.normalize();
+        Vec3 normal = new Vec3(0.0, 1.0, 0.0);
+        Vec3 start1 = Vec3.atBottomCenterOf(pos1);
+        Vec3 start2 = Vec3.atBottomCenterOf(pos2);
+
+        BezierConnection primary = new BezierConnection(
+                Couple.create(pos1, pos2),
+                Couple.create(start1, start2),
+                Couple.create(axis1, axis2),
+                Couple.create(normal, normal),
+                true, false, mat
+        );
+        if (level.getBlockEntity(pos1) instanceof TrackBlockEntity tbe1) {
+            tbe1.addConnection(primary);
+        }
+        if (level.getBlockEntity(pos2) instanceof TrackBlockEntity tbe2) {
+            tbe2.addConnection(primary.secondary());
+        }
     }
 
     private static boolean inBox(BlockPos p, int minX, int maxX, int minY, int maxY, int minZ, int maxZ) {

@@ -723,7 +723,6 @@ public final class TrackPathTracer {
 
     private static List<PathSample> samplePath(TrackGraph graph, List<EdgeSlice> slices, double totalLength) {
         List<Vec3> rawPos = new ArrayList<>();
-        List<Vec3> rawTan = new ArrayList<>();
         List<Double> rawS = new ArrayList<>();
 
         double accS = 0.0;
@@ -740,22 +739,27 @@ public final class TrackPathTracer {
                 double localDist = sliceLen * ((double) k / steps);
                 double t = Mth.clamp((slice.startS() + localDist) / edgeLen, 0.0, 1.0);
                 Vec3 pos = slice.edge().getPosition(graph, t);
-                Vec3 dir = slice.edge().getDirectionAt(t);
-                if (dir.lengthSqr() < 1.0e-9) {
-                    dir = slice.edge().getDirection(true);
-                }
                 rawS.add(accS + localDist);
                 rawPos.add(pos);
-                rawTan.add(dir.normalize());
             }
             accS += sliceLen;
         }
 
         int n = rawS.size();
-        List<PathSample> samples = new ArrayList<>(n);
+        // Derive smooth, strictly forward-oriented unit tangents directly from consecutive sampled positions
+        // (avoids reversed-Bezier sign flips in TrackEdge#getDirectionAt across multi-edge curve junctions).
+        List<Vec3> rawTan = new ArrayList<>(n);
         for (int i = 0; i < n; i++) {
             int iPrev = Math.max(0, i - 1);
             int iNext = Math.min(n - 1, i + 1);
+            Vec3 delta = rawPos.get(iNext).subtract(rawPos.get(iPrev));
+            rawTan.add(delta.lengthSqr() > 1.0e-9 ? delta.normalize() : new Vec3(1.0, 0.0, 0.0));
+        }
+
+        List<PathSample> samples = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            int iPrev = Math.max(0, i - 2);
+            int iNext = Math.min(n - 1, i + 2);
             double radius = Double.POSITIVE_INFINITY;
             if (iNext > iPrev) {
                 Vec3 t1 = horizUnit(rawTan.get(iPrev));
@@ -983,10 +987,15 @@ public final class TrackPathTracer {
         }
 
         BlockPos candidatePos = new BlockPos(hx, hy, hz);
-        BlockState existing = level.getBlockState(candidatePos);
-        if (existing.getBlock() instanceof CatenaryHolderBlock) {
-            CatenaryHolderBlock.Style st = existing.getValue(CatenaryHolderBlock.STYLE);
-            return new PlannedHolder(s, candidatePos, st, true, inTunnel || st.isLow(), rail, sample.tangent());
+        // Check exact candidate Y, and +/-1 Y so existing holders at railY+5 or railY+6 are seamlessly reused
+        int[] dyChecks = {0, 1, -1};
+        for (int dy : dyChecks) {
+            BlockPos probe = candidatePos.offset(0, dy, 0);
+            BlockState existing = level.getBlockState(probe);
+            if (existing.getBlock() instanceof CatenaryHolderBlock) {
+                CatenaryHolderBlock.Style st = existing.getValue(CatenaryHolderBlock.STYLE);
+                return new PlannedHolder(s, probe, st, true, inTunnel || st.isLow(), rail, sample.tangent());
+            }
         }
 
         return new PlannedHolder(s, candidatePos, style, false, inTunnel, rail, sample.tangent());
