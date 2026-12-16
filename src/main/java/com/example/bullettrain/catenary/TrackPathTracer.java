@@ -912,9 +912,12 @@ public final class TrackPathTracer {
         Vec3 wb = b.wireWorldPos();
         double spanLen = wa.distanceTo(wb);
         double[] errs = computeSpanChordErrors(samples, a.s(), b.s(), wa, wb);
+        // Only trigger vertical bisection if vertical deviation approaches pantograph reach (1.90 b)
+        // OR if neither endpoint is a pre-existing reused holder (whose fixed Y may sit at trackY+6 -> wire +7.375 b).
+        double vertTrigger = (a.reuseExisting() || b.reuseExisting()) ? 1.90 : maxVertErr;
         boolean violates = spanLen > ceeMaxSpan
                 || errs[0] > maxHorizErr
-                || errs[1] > maxVertErr;
+                || errs[1] > vertTrigger;
 
         if (violates && depth < MAX_BISECT_DEPTH && (b.s() - a.s()) >= 4.0) {
             double midS = 0.5 * (a.s() + b.s());

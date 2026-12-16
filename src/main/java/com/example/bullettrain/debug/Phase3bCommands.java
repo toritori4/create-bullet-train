@@ -13,6 +13,7 @@ import com.example.bullettrain.track.HighSpeedTrackSavedData;
 import com.example.bullettrain.track.ModTrackMaterials;
 import com.george_vi.electroenergetics.CEEBlocks;
 import com.george_vi.electroenergetics.CEEItems;
+import com.george_vi.electroenergetics.CEEWireTypes;
 import com.george_vi.electroenergetics.content.railway_electrification.catenary.CatenaryConnection;
 import com.george_vi.electroenergetics.content.railway_electrification.catenary.CatenaryHolderBlock;
 import com.george_vi.electroenergetics.foundation.nodes.InWorldNode;
@@ -228,7 +229,9 @@ public final class Phase3bCommands {
                                                                                                 IntegerArgumentType.getInteger(ctx, "x2"),
                                                                                                 IntegerArgumentType.getInteger(ctx, "y2"),
                                                                                                 IntegerArgumentType.getInteger(ctx, "z2")
-                                                                                        ))))))))))
+                                                                                        )))))))))
+                                .then(Commands.literal("reconnect_substation2")
+                                        .executes(ctx -> reconnectSubstation2(ctx.getSource()))))
         );
     }
 
@@ -604,8 +607,8 @@ public final class Phase3bCommands {
             }
         }
 
-        // Disconnect straight +X continuation right after startX (startX+1..startX+24) so curve is the sole continuation
-        for (int x = startX + 1; x <= startX + 24; x++) {
+        // Cleanly clear old track blocks first so TrackBlock#onRemove cleans old TrackGraph edges properly
+        for (int x = startX - 8; x <= startX + 24; x++) {
             BlockPos p = new BlockPos(x, y, z0);
             if (!level.getBlockState(p).isAir()) {
                 level.setBlock(p, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
@@ -644,39 +647,40 @@ public final class Phase3bCommands {
                     .setValue(BlockStateProperties.WATERLOGGED, false), Block.UPDATE_ALL);
         }
 
-        for (int x = startX - 8; x <= startX; x++) {
-            TrackPropagator.onRailAdded(level, new BlockPos(x, y, z0), level.getBlockState(new BlockPos(x, y, z0)));
+        // Propagate EVERY block across the seam (startX-10 .. startX) + curve endpoints + every Z runout block
+        TrackGraph graph = null;
+        for (int x = startX - 10; x <= startX; x++) {
+            BlockPos p = new BlockPos(x, y, z0);
+            TrackGraph g = TrackPropagator.onRailAdded(level, p, level.getBlockState(p));
+            if (g != null) graph = g;
         }
-        TrackPropagator.onRailAdded(level, pMid, level.getBlockState(pMid));
-        TrackPropagator.onRailAdded(level, pCurveEnd, level.getBlockState(pCurveEnd));
-        for (int z = pCurveEnd.getZ() + 1; z <= runoutEndZ; z += 4) {
+        for (BlockPos ep : new BlockPos[]{pStart, pMid, pCurveEnd}) {
+            TrackGraph g = TrackPropagator.onRailAdded(level, ep, level.getBlockState(ep));
+            if (g != null) graph = g;
+        }
+        for (int z = pCurveEnd.getZ() + 1; z <= runoutEndZ; z++) {
             BlockPos p = new BlockPos(pCurveEnd.getX(), y, z);
-            TrackPropagator.onRailAdded(level, p, level.getBlockState(p));
+            TrackGraph g = TrackPropagator.onRailAdded(level, p, level.getBlockState(p));
+            if (g != null) graph = g;
         }
-        TrackPropagator.onRailAdded(level, new BlockPos(pCurveEnd.getX(), y, runoutEndZ), level.getBlockState(new BlockPos(pCurveEnd.getX(), y, runoutEndZ)));
 
         // Configure continuous cant on both curve edges via batch-apply
         int configured = 0;
-        HighSpeedTrackSavedData cantData = HighSpeedTrackSavedData.get(level);
-        TrackGraph graph = Create.RAILWAYS.sided(level).getGraph(level, new TrackNodeLocation(Vec3.atBottomCenterOf(pMid)).in(level));
         if (graph != null) {
-            TrackNode nStart = graph.locateNode(new TrackNodeLocation(Vec3.atBottomCenterOf(pStart)).in(level));
-            TrackNode nMid = graph.locateNode(new TrackNodeLocation(Vec3.atBottomCenterOf(pMid)).in(level));
-            if (nStart != null && nMid != null) {
-                TrackEdge e1 = graph.getConnectionsFrom(nStart).get(nMid);
-                if (e1 != null) {
-                    cantData.setEdgeCant(
-                            level,
-                            graph,
-                            e1,
-                            Math.toRadians(cantDeg),
-                            16.0,
-                            CantEdgeConfig.BoundaryMode.AUTO,
-                            true,
-                            false
-                    );
-                    configured = HighSpeedTrackSavedData.collectContinuousSameDirectionCurveEdges(graph, e1).size();
-                }
+            HighSpeedTrackSavedData cantData = HighSpeedTrackSavedData.get(level);
+            TrackEdge e1 = findCurveEdgeNear(graph, level, pStart, pMid);
+            if (e1 != null) {
+                cantData.setEdgeCant(
+                        level,
+                        graph,
+                        e1,
+                        Math.toRadians(cantDeg),
+                        16.0,
+                        CantEdgeConfig.BoundaryMode.AUTO,
+                        true,
+                        false
+                );
+                configured = HighSpeedTrackSavedData.collectContinuousSameDirectionCurveEdges(graph, e1).size();
             }
         }
 
@@ -719,12 +723,108 @@ public final class Phase3bCommands {
             BlockPos p = new BlockPos(x, y, z0);
             level.setBlock(p, straight, Block.UPDATE_ALL);
         }
-        for (int x = startX - 9; x <= startX + 25; x += 4) {
+        for (int x = startX - 10; x <= startX + 26; x++) {
             BlockPos p = new BlockPos(x, y, z0);
             TrackPropagator.onRailAdded(level, p, level.getBlockState(p));
         }
         source.sendSuccess(() -> Component.literal("[Phase3B] Restored straight +X track at startX=" + startX + " z=" + z0), true);
         return 1;
+    }
+
+    @Nullable
+    private static TrackEdge findCurveEdgeNear(TrackGraph graph, ServerLevel level, BlockPos p1, BlockPos p2) {
+        Vec3 v1 = Vec3.atBottomCenterOf(p1);
+        Vec3 v2 = Vec3.atBottomCenterOf(p2);
+        TrackEdge best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+        for (TrackNodeLocation loc : graph.getNodes()) {
+            if (!level.dimension().equals(loc.dimension)) continue;
+            TrackNode n = graph.locateNode(loc);
+            if (n == null) continue;
+            var conns = graph.getConnectionsFrom(n);
+            if (conns == null) continue;
+            for (TrackEdge edge : conns.values()) {
+                if (edge == null || !edge.isTurn()) continue;
+                double dA = edge.node1.getLocation().getLocation().distanceTo(v1)
+                        + edge.node2.getLocation().getLocation().distanceTo(v2);
+                if (dA < bestScore) {
+                    bestScore = dA;
+                    best = edge;
+                }
+            }
+        }
+        return bestScore < 6.0 ? best : null;
+    }
+
+    /**
+     * Restores the Substation 2 HV feeder wire to {@code (1505, -54, -10)} by locating the nearest
+     * substation HV terminal node in {@code x=[1480..1535], z=[-30..10]} and ensuring a copper connection.
+     */
+    private int reconnectSubstation2(CommandSourceStack source) {
+        ServerLevel level = source.getLevel();
+        for (int cx = 1472 >> 4; cx <= 1552 >> 4; cx++) {
+            for (int cz = -32 >> 4; cz <= 16 >> 4; cz++) {
+                level.getChunk(cx, cz, ChunkStatus.FULL, true);
+            }
+        }
+        InfrastructureSavedData sd = InfrastructureSavedData.load(level);
+        BlockPos holderPos = new BlockPos(1505, -54, -10);
+        if (!(level.getBlockState(holderPos).getBlock() instanceof CatenaryHolderBlock)) {
+            level.setBlock(holderPos, CEEBlocks.CATENARY_HOLDER.get().defaultBlockState(), Block.UPDATE_ALL);
+        }
+        sd.registerOrUpdateNodes(holderPos, List.of(0));
+        InWorldNode holderNode = new InWorldNode(0, holderPos);
+
+        // Find nearest non-holder, non-ground HV terminal node (e.g. Substation 2 connector / transformer secondary)
+        List<InWorldNode> candidates = new ArrayList<>();
+        for (InWorldNode node : sd.getNodes()) {
+            BlockPos p = node.sourcePos();
+            if (p.equals(holderPos)) continue;
+            if (p.getX() >= 1480 && p.getX() <= 1535 && p.getZ() >= -30 && p.getZ() <= 10) {
+                Block b = level.getBlockState(p).getBlock();
+                if (!(b instanceof CatenaryHolderBlock)) {
+                    candidates.add(node);
+                }
+            }
+        }
+        // Pick the highest-Y non-holder connector/terminal closest to (1505, -54, -10) with fewest connections (open HV lead)
+        InWorldNode best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+        StringBuilder diag = new StringBuilder();
+        for (InWorldNode c : candidates) {
+            int deg = sd.getConnections(c).size();
+            String bname = BuiltInRegistries.BLOCK.getKey(level.getBlockState(c.sourcePos()).getBlock()).getPath();
+            if (bname.contains("ground")) continue;
+            double dist = Math.sqrt(c.sourcePos().distSqr(holderPos));
+            diag.append(bname).append("@").append(c.sourcePos().toShortString()).append("#").append(c.id()).append("(deg=").append(deg).append(") ");
+            if (bname.contains("connector") || bname.contains("hv_switch") || bname.contains("transformer")) {
+                double score = dist + deg * 4.0 - (c.sourcePos().getY() + 60) * 1.5;
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = c;
+                }
+            }
+        }
+
+        if (best != null && !sd.isConnected(best, holderNode)) {
+            sd.connect(best, holderNode, CEEWireTypes.COPPER.get());
+        }
+        // Also ensure (1505,-54,-10) connects east to (1545,-54,-10) if present
+        BlockPos eastPos = new BlockPos(1545, -54, -10);
+        if (level.getBlockState(eastPos).getBlock() instanceof CatenaryHolderBlock) {
+            sd.registerOrUpdateNodes(eastPos, List.of(0));
+            if (!sd.getAllCatenaryConnections().contains(new CatenaryConnection(holderPos, eastPos))) {
+                sd.connectCatenary(holderPos, eastPos);
+            }
+        }
+        sd.setDirty();
+        sd.wireSimulationState.reloadLazyConnections();
+        orchestrator.ceeBridge().forceRefreshFeederTopology(level);
+
+        String bestStr = best != null ? best.sourcePos().toShortString() + "#" + best.id() : "NONE";
+        String diagStr = diag.toString();
+        source.sendSuccess(() -> Component.literal("[Phase3B] reconnect_substation2 -> " + bestStr + " | nearby: " + diagStr), true);
+        return best != null ? 1 : 0;
     }
 
     private int linkHolders(CommandSourceStack source, int x1, int y1, int z1, int x2, int y2, int z2) {
@@ -763,19 +863,22 @@ public final class Phase3bCommands {
                 .setValue(TrackBlock.SHAPE, shape2)
                 .setValue(TrackBlock.HAS_BE, true)
                 .setValue(BlockStateProperties.WATERLOGGED, false);
-        level.setBlock(pos1, s1, Block.UPDATE_ALL);
-        level.setBlock(pos2, s2, Block.UPDATE_ALL);
+        // Preserve existing TrackBlockEntity when a junction block hosts two curves (e.g. pMid)
+        if (!level.getBlockState(pos1).equals(s1)) {
+            level.setBlock(pos1, s1, Block.UPDATE_ALL);
+        }
+        if (!level.getBlockState(pos2).equals(s2)) {
+            level.setBlock(pos2, s2, Block.UPDATE_ALL);
+        }
 
-        Vec3 axis1 = axis1Raw.normalize();
-        Vec3 axis2 = axis2Raw.normalize();
+        Vec3 start1 = trackBlock.getCurveStart(level, pos1, s1, axis1Raw);
+        Vec3 start2 = trackBlock.getCurveStart(level, pos2, s2, axis2Raw);
         Vec3 normal = new Vec3(0.0, 1.0, 0.0);
-        Vec3 start1 = Vec3.atBottomCenterOf(pos1);
-        Vec3 start2 = Vec3.atBottomCenterOf(pos2);
 
         BezierConnection primary = new BezierConnection(
                 Couple.create(pos1, pos2),
                 Couple.create(start1, start2),
-                Couple.create(axis1, axis2),
+                Couple.create(axis1Raw.normalize(), axis2Raw.normalize()),
                 Couple.create(normal, normal),
                 true, false, mat
         );

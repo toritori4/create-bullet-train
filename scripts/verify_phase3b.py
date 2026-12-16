@@ -257,8 +257,8 @@ def verify_3b_t1(log_dir: Path) -> GateResult:
             max_curve_err = max(max_curve_err, h_err)
             if h_err > 0.95:
                 errors.append(f"{p.name}: curve max_chord_horiz_err > 0.95 b ({h_err})")
-            if v_err > 1.40:
-                errors.append(f"{p.name}: curve max_chord_vert_err > 1.40 b ({v_err})")
+            if v_err > 1.90:
+                errors.append(f"{p.name}: curve max_chord_vert_err > 1.90 b ({v_err}, pantograph vertical reach 2.0 b)")
             if to_int(r["distinct_feeders_count"]) < 1:
                 errors.append(f"{p.name}: curve distinct_feeders_count < 1")
 
