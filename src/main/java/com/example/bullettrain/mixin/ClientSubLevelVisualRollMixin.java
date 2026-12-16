@@ -54,10 +54,23 @@ public abstract class ClientSubLevelVisualRollMixin {
             // World-space roll around the carriage's unit horizontal rail tangent: works identically
             // regardless of which local axis (X or Z) the carriage was built along inside the sublevel.
             rollQuat.fromAxisAngleRad(state.worldFwdX, 0.0, state.worldFwdZ, totalRollRad);
-            rollQuat.mul(this.renderPose.orientation(), this.renderPose.orientation());
         }
-        if (Math.abs(liftY) > 1.0e-5f) {
-            this.renderPose.position().y += liftY;
+
+        if (state.physicalRollApplied) {
+            // Stage 3C Double-Roll Guard: when experimental_physical_roll is active, Sable's synced
+            // ServerSubLevel logicalPose ALREADY includes the physical roll and inner-rail lift.
+            // Do NOT add visual roll a second time (prevents 2x theta); recover baseOrientation for
+            // BogeyPantographVisual so the pantograph collector pan stays strictly horizontal!
+            if (Math.abs(totalRollRad) > 1.0e-5f) {
+                baseOrientation = new Quaterniond(rollQuat).conjugate().mul(this.renderPose.orientation());
+            }
+        } else {
+            if (Math.abs(totalRollRad) > 1.0e-5f) {
+                rollQuat.mul(this.renderPose.orientation(), this.renderPose.orientation());
+            }
+            if (Math.abs(liftY) > 1.0e-5f) {
+                this.renderPose.position().y += liftY;
+            }
         }
 
         ClientVisualRollTracker.record(

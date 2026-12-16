@@ -2,6 +2,7 @@ package com.example.bullettrain.network;
 
 import com.example.bullettrain.CreateBulletTrain;
 import com.example.bullettrain.catenary.CatenaryStringerManager;
+import com.example.bullettrain.datapack.RollingStockProfileManager;
 import com.example.bullettrain.item.CatenaryStringerState;
 import com.example.bullettrain.track.ClientTrackCantCache;
 import com.example.bullettrain.track.HighSpeedTrackSavedData;
@@ -20,7 +21,7 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
  * selection / preview synchronization.
  */
 public final class ModNetworking {
-    private static final String PROTOCOL_VERSION = "2";
+    private static final String PROTOCOL_VERSION = "3";
 
     private ModNetworking() {
     }
@@ -42,6 +43,11 @@ public final class ModNetworking {
                 SyncCatenaryPreviewPayload.TYPE,
                 SyncCatenaryPreviewPayload.STREAM_CODEC,
                 ModNetworking::handleSyncCatenaryPreview
+        );
+        registrar.playToClient(
+                SyncRollingStockProfilesPayload.TYPE,
+                SyncRollingStockProfilesPayload.STREAM_CODEC,
+                ModNetworking::handleSyncRollingStockProfiles
         );
         registrar.playToServer(
                 UpdateTrackCantPayload.TYPE,
@@ -69,6 +75,10 @@ public final class ModNetworking {
 
     private static void handleSyncCatenaryPreview(SyncCatenaryPreviewPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> ClientCatenaryPreviewCache.apply(payload));
+    }
+
+    private static void handleSyncRollingStockProfiles(SyncRollingStockProfilesPayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> RollingStockProfileManager.applyClientSync(payload));
     }
 
     private static void handleUpdateTrackCant(UpdateTrackCantPayload payload, IPayloadContext context) {

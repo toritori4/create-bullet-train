@@ -1,0 +1,23 @@
+{
+  "display_name": "Tilting DMU Express (Non-Electrified External Drive)",
+  "propulsion": {
+    "motor_rated_power_w": 200000.0,
+    "motor_rated_regen_power_w": 0.0,
+    "max_consist_traction_power_w": 800000.0,
+    "operational_max_speed_bps": 56.0
+  },
+  "bogie": {
+    "comfort_tilt_factor": 0.78,
+    "derail_tilt_factor": 0.40,
+    "max_tilt_deg": 8.0,
+    "hunting_threshold_bps": 56.0
+  },
+  "aerodynamics": {
+    "davis_a": 0.045,
+    "davis_b": 0.0022,
+    "c_aero_multiplier": 1.25
+  },
+  "audio": {
+    "default_vvvf_profile": "bullet_train:vvvf_gto_tilting"
+  }
+}

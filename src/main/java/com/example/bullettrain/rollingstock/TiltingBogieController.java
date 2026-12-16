@@ -6,6 +6,7 @@ import com.example.bullettrain.config.Phase1Config;
 import com.example.bullettrain.control.DirectedTrackEdge;
 import com.example.bullettrain.control.TrackCursor;
 import com.example.bullettrain.control.TrainConsistSnapshot;
+import com.example.bullettrain.datapack.RollingStockProfile;
 import com.example.bullettrain.track.CantEdgeConfig;
 import com.example.bullettrain.track.HighSpeedTrackSavedData;
 import com.example.bullettrain.track.ModTrackMaterials;
@@ -158,6 +159,15 @@ public final class TiltingBogieController {
         globalDebugBogeyOverride = null;
     }
 
+    public ConsistDynamicsSnapshot evaluateConsist(
+            ServerLevel level,
+            TrainConsistSnapshot consist,
+            TrackCursor cursor,
+            double speedBps
+    ) {
+        return evaluateConsist(level, consist, cursor, speedBps, null);
+    }
+
     /**
      * Evaluates continuous cant, tilting bogey response, turnout enforcement, hunting oscillation, and
      * forward braking-pattern speed limits for an entire coupled consist on the server main thread.
@@ -166,7 +176,8 @@ public final class TiltingBogieController {
             ServerLevel level,
             TrainConsistSnapshot consist,
             TrackCursor cursor,
-            double speedBps
+            double speedBps,
+            @Nullable RollingStockProfile profile
     ) {
         HighSpeedTrackSavedData cantData = HighSpeedTrackSavedData.get(level);
         UUID consistId = consist.consistId();
@@ -248,7 +259,9 @@ public final class TiltingBogieController {
                 double rawLatAccel = (speedBps * speedBps * evalCurv) / Phase1Config.curveRadiusScale();
                 double uncompLatAccel = rawLatAccel - CantMath.GRAVITY_MPS2 * Math.tan(evalCant);
                 double desiredTilt = Math.atan(uncompLatAccel / CantMath.GRAVITY_MPS2);
-                double maxTilt = tier.maxTiltRad();
+                double maxTilt = (profile != null && profile.bogie().maxTiltDeg() > 0.0)
+                        ? profile.bogie().maxTiltRad()
+                        : tier.maxTiltRad();
                 targetTiltRad = Mth.clamp(desiredTilt, -maxTilt, maxTilt);
 
                 // First-order actuator/pendulum lag integration
@@ -275,11 +288,14 @@ public final class TiltingBogieController {
                         : state.actualTiltRad;
                 sameSignTilt = (curv >= 0.0) ? tiltContribution : -tiltContribution;
             }
+            double effectiveDerailTiltFactor = (tier.isTilting() && profile != null && profile.bogie().derailTiltFactor() > 0.0)
+                    ? profile.bogie().derailTiltFactor()
+                    : tier.derailTiltFactor();
             double carCurveLim = CantMath.maxCurveSpeedBps(
                     Math.abs(curv),
                     sameSignCant,
                     sameSignTilt,
-                    tier.derailTiltFactor(),
+                    effectiveDerailTiltFactor,
                     onSlab
             );
             instantCurveLimit = Math.min(instantCurveLimit, carCurveLim);
@@ -296,25 +312,34 @@ public final class TiltingBogieController {
                 instantTurnoutLimit = Math.min(instantTurnoutLimit, Phase1Config.turnoutSpeedLimitBps());
             }
 
-            // Hunting oscillation evaluation (Spec v1.2 §4.3: tilting bogeys > 56.0 b/s)
-            boolean hunting = tier.isTilting() && speedBps > tier.huntingThresholdBps();
+            // Hunting oscillation evaluation (Spec v1.2 §4.3: tilting bogeys > 56.0 b/s, overridable via datapack)
+            double huntingThresh = (tier.isTilting() && profile != null)
+                    ? Math.min(tier.huntingThresholdBps(), profile.bogie().huntingThresholdBps())
+                    : tier.huntingThresholdBps();
+            boolean hunting = tier.isTilting() && speedBps > huntingThresh;
             double huntingAmp = 0.0;
             if (hunting) {
                 anyHunting = true;
-                double excess = speedBps - tier.huntingThresholdBps();
+                double excess = speedBps - huntingThresh;
                 huntingAmp = Mth.clamp(0.010 + excess * 0.006, 0.010, 0.060);
                 maxHuntingAmp = Math.max(maxHuntingAmp, huntingAmp);
             }
             if (tier.isTilting()) {
-                instantHuntingCap = Math.min(instantHuntingCap, tier.huntingHardCapBps());
+                double hardCap = profile != null
+                        ? Math.min(tier.huntingHardCapBps(), huntingThresh + 0.5)
+                        : tier.huntingHardCapBps();
+                instantHuntingCap = Math.min(instantHuntingCap, hardCap);
             }
 
+            double effectiveComfortTiltFactor = (tier.isTilting() && profile != null && profile.bogie().comfortTiltFactor() > 0.0)
+                    ? profile.bogie().comfortTiltFactor()
+                    : tier.comfortTiltFactor();
             double comfort = CantMath.comfortPerceivedLateralAccel(
                     speedBps,
                     curv,
                     cantRad,
                     state.actualTiltRad,
-                    tier.comfortTiltFactor()
+                    effectiveComfortTiltFactor
             );
             double lift = CantMath.innerRailLiftBlocks(cantRad);
             double tiltLag = Math.abs(targetTiltRad - state.actualTiltRad);

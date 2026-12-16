@@ -2,7 +2,9 @@ package com.example.bullettrain.control;
 
 import com.example.bullettrain.config.Phase0aConfig;
 import com.example.bullettrain.config.Phase2Config;
+import com.example.bullettrain.datapack.RollingStockProfile;
 import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
+import javax.annotation.Nullable;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -58,9 +60,11 @@ public final class AerodynamicsModel {
 
     private static final class ConsistAeroState {
         String cachedFingerprint;
+        String cachedProfileKey = "";
         double cachedCAero;
         double cachedTrainCrossSectionM2 = 12.0;
         int recalcCountDuringMotion;
+        int recalcCountOnProfileReload;
 
         boolean prevInTunnel;
         boolean currentTunnelHasHood;
@@ -75,13 +79,20 @@ public final class AerodynamicsModel {
         ConsistAeroState st = states.get(consistId);
         if (st != null) {
             st.recalcCountDuringMotion = 0;
+            st.recalcCountOnProfileReload = 0;
         }
     }
 
     public void resetAllMotionRecalcCounters() {
         for (ConsistAeroState st : states.values()) {
             st.recalcCountDuringMotion = 0;
+            st.recalcCountOnProfileReload = 0;
         }
+    }
+
+    public int getProfileReloadRecalcCount(UUID consistId) {
+        ConsistAeroState st = states.get(consistId);
+        return st != null ? st.recalcCountOnProfileReload : 0;
     }
 
     public AeroSnapshot evaluate(
@@ -91,6 +102,18 @@ public final class AerodynamicsModel {
             double speedBps,
             double totalMass
     ) {
+        return evaluate(level, consist, cursor, speedBps, totalMass, null, 0L);
+    }
+
+    public AeroSnapshot evaluate(
+            ServerLevel level,
+            TrainConsistSnapshot consist,
+            TrackCursor cursor,
+            double speedBps,
+            double totalMass,
+            @Nullable RollingStockProfile profile,
+            long profileReloadGeneration
+    ) {
         if (!Phase2Config.aeroEnabled()) {
             return AeroSnapshot.disabled(speedBps);
         }
@@ -98,17 +121,26 @@ public final class AerodynamicsModel {
         UUID consistId = consist.consistId();
         ConsistAeroState st = states.computeIfAbsent(consistId, k -> new ConsistAeroState());
         String fp = consist.topologyFingerprint();
+        double cAeroMult = profile != null ? profile.aerodynamics().cAeroMultiplier() : 1.0;
+        String profKey = (profile != null ? profile.id().toString() : "default") + "|g" + profileReloadGeneration;
 
-        // 1. Strict cache lookup: compute C_aero ONLY on initial discovery or consist topology change
+        // 1. Strict cache lookup: compute C_aero ONLY on initial discovery, topology change, or datapack /reload change
         if (st.cachedFingerprint == null) {
-            computeAndCacheAerodynamics(st, consist);
+            computeAndCacheAerodynamics(st, consist, cAeroMult);
             st.cachedFingerprint = fp;
+            st.cachedProfileKey = profKey;
         } else if (!st.cachedFingerprint.equals(fp)) {
-            computeAndCacheAerodynamics(st, consist);
+            computeAndCacheAerodynamics(st, consist, cAeroMult);
             st.cachedFingerprint = fp;
+            st.cachedProfileKey = profKey;
             if (speedBps > Phase0aConfig.stopSpeedThresholdBps()) {
                 st.recalcCountDuringMotion++;
             }
+        } else if (!st.cachedProfileKey.equals(profKey)) {
+            // Datapack /reload or profile switch: recompute ONCE cleanly without incrementing motion-recalc fault counter
+            computeAndCacheAerodynamics(st, consist, cAeroMult);
+            st.cachedProfileKey = profKey;
+            st.recalcCountOnProfileReload++;
         }
 
         // 2. Read-only tunnel cross-section & portal hood sensing around lead car nose
@@ -173,8 +205,10 @@ public final class AerodynamicsModel {
         }
 
         double massSafe = Math.max(1.0, totalMass);
-        double davisA = speedBps > 0.05 ? Phase2Config.aeroDavisA() : 0.0;
-        double davisB = Phase2Config.aeroDavisB();
+        double baseDavisA = profile != null ? profile.aerodynamics().davisA() : Phase2Config.aeroDavisA();
+        double baseDavisB = profile != null ? profile.aerodynamics().davisB() : Phase2Config.aeroDavisB();
+        double davisA = speedBps > 0.05 ? baseDavisA : 0.0;
+        double davisB = baseDavisB;
         double extraAeroAccel = (st.cachedCAero * rhoEff * speedBps * speedBps) / massSafe;
         double totalDavisAccel = davisA + davisB * speedBps + extraAeroAccel;
 
@@ -194,7 +228,7 @@ public final class AerodynamicsModel {
         );
     }
 
-    private static void computeAndCacheAerodynamics(ConsistAeroState st, TrainConsistSnapshot consist) {
+    private static void computeAndCacheAerodynamics(ConsistAeroState st, TrainConsistSnapshot consist, double cAeroMultiplier) {
         double avgWidth = 3.0;
         double avgHeight = 4.0;
         int validBoxes = 0;
@@ -224,7 +258,8 @@ public final class AerodynamicsModel {
         double baseC = Phase2Config.aeroBaseDragCoeff();
         double frontalFactor = crossSectionM2 / 12.0; // Normalized to 3x4 reference EMU cross-section
         double lengthSkinFactor = 0.65 + 0.35 * (cars / 6.0);
-        st.cachedCAero = baseC * frontalFactor * lengthSkinFactor;
+        double safeMult = Double.isFinite(cAeroMultiplier) ? Mth.clamp(cAeroMultiplier, 0.25, 4.0) : 1.0;
+        st.cachedCAero = baseC * frontalFactor * lengthSkinFactor * safeMult;
     }
 
     private record TunnelSample(boolean inTunnel, double clearAreaM2, double blockageRatio) {

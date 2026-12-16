@@ -421,4 +421,72 @@ public final class TrainComputerMonitor {
     public void clearAll() {
         states.clear();
     }
+
+    /**
+     * Reads any non-blank rolling stock profile ID persisted on a physical {@link TrainComputerBlockEntity}
+     * within the consist (plot-clipped, zero chunk scans, zero BlockState writes).
+     */
+    @Nullable
+    public String findPersistedProfileId(TrainConsistSnapshot consist) {
+        for (TrainConsistSnapshot.CarSnapshot car : consist.cars()) {
+            ServerSubLevel sub = car.subLevel();
+            if (sub == null || sub.isRemoved()) {
+                continue;
+            }
+            var plot = sub.getPlot();
+            var bb = plot != null ? plot.getBoundingBox() : null;
+            List<TrainComputerBlockEntity> comps = SubLevelBlocks.findAll(sub, TrainComputerBlockEntity.class);
+            for (TrainComputerBlockEntity comp : comps) {
+                if (comp == null || comp.isRemoved()) {
+                    continue;
+                }
+                if (bb != null) {
+                    var pos = comp.getBlockPos();
+                    if (pos.getX() < bb.minX() || pos.getX() > bb.maxX()
+                            || pos.getY() < bb.minY() || pos.getY() > bb.maxY()
+                            || pos.getZ() < bb.minZ() || pos.getZ() > bb.maxZ()) {
+                        continue;
+                    }
+                }
+                String prof = comp.getRollingStockProfileId();
+                if (prof != null && !prof.isBlank()) {
+                    return prof;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Persists a rolling stock profile ID onto any physical {@link TrainComputerBlockEntity} in the consist
+     * (pure BlockEntity NBT update, zero BlockState mutation).
+     */
+    public int writePersistedProfileId(TrainConsistSnapshot consist, String profileId) {
+        int updated = 0;
+        for (TrainConsistSnapshot.CarSnapshot car : consist.cars()) {
+            ServerSubLevel sub = car.subLevel();
+            if (sub == null || sub.isRemoved()) {
+                continue;
+            }
+            var plot = sub.getPlot();
+            var bb = plot != null ? plot.getBoundingBox() : null;
+            List<TrainComputerBlockEntity> comps = SubLevelBlocks.findAll(sub, TrainComputerBlockEntity.class);
+            for (TrainComputerBlockEntity comp : comps) {
+                if (comp == null || comp.isRemoved()) {
+                    continue;
+                }
+                if (bb != null) {
+                    var pos = comp.getBlockPos();
+                    if (pos.getX() < bb.minX() || pos.getX() > bb.maxX()
+                            || pos.getY() < bb.minY() || pos.getY() > bb.maxY()
+                            || pos.getZ() < bb.minZ() || pos.getZ() > bb.maxZ()) {
+                        continue;
+                    }
+                }
+                comp.setRollingStockProfileId(profileId);
+                updated++;
+            }
+        }
+        return updated;
+    }
 }

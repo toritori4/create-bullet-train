@@ -38,8 +38,42 @@ public record SyncCarriageVisualPayload(
         boolean unitEnergized,
         float motorOffsetX,
         float motorOffsetY,
-        float motorOffsetZ
+        float motorOffsetZ,
+        boolean physicalRollApplied
 ) implements CustomPacketPayload {
+
+    public SyncCarriageVisualPayload(
+            UUID subLevelId,
+            long serverTick,
+            float cantRad,
+            float tiltRad,
+            float innerRailLift,
+            float worldFwdX,
+            float worldFwdZ,
+            float speedBps,
+            boolean pantoRaised,
+            boolean hvEnergized,
+            boolean huntingActive,
+            float vvvfNotch,
+            float tractionRatio,
+            float regenRatio,
+            boolean inTunnel,
+            float tunnelPressureNorm,
+            String soundProfile,
+            int vvvfRecordRunNo,
+            boolean hasTractionMotor,
+            boolean unitEnergized,
+            float motorOffsetX,
+            float motorOffsetY,
+            float motorOffsetZ
+    ) {
+        this(
+                subLevelId, serverTick, cantRad, tiltRad, innerRailLift, worldFwdX, worldFwdZ,
+                speedBps, pantoRaised, hvEnergized, huntingActive, vvvfNotch, tractionRatio, regenRatio,
+                inTunnel, tunnelPressureNorm, soundProfile, vvvfRecordRunNo,
+                hasTractionMotor, unitEnergized, motorOffsetX, motorOffsetY, motorOffsetZ, false
+        );
+    }
 
     public static final Type<SyncCarriageVisualPayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(CreateBulletTrain.MODID, "sync_carriage_visual")
@@ -77,6 +111,7 @@ public record SyncCarriageVisualPayload(
         buf.writeFloat(payload.motorOffsetX);
         buf.writeFloat(payload.motorOffsetY);
         buf.writeFloat(payload.motorOffsetZ);
+        buf.writeBoolean(payload.physicalRollApplied);
     }
 
     private static SyncCarriageVisualPayload decode(RegistryFriendlyByteBuf buf) {
@@ -103,7 +138,8 @@ public record SyncCarriageVisualPayload(
                 buf.readBoolean(),
                 buf.readFloat(),
                 buf.readFloat(),
-                buf.readFloat()
+                buf.readFloat(),
+                buf.readBoolean()
         );
     }
 }

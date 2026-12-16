@@ -1,0 +1,23 @@
+{
+  "display_name": "Tilting EMU Express (Conventional Limited Express)",
+  "propulsion": {
+    "motor_rated_power_w": 240000.0,
+    "motor_rated_regen_power_w": 190000.0,
+    "max_consist_traction_power_w": 960000.0,
+    "operational_max_speed_bps": 56.0
+  },
+  "bogie": {
+    "comfort_tilt_factor": 0.78,
+    "derail_tilt_factor": 0.40,
+    "max_tilt_deg": 8.0,
+    "hunting_threshold_bps": 56.0
+  },
+  "aerodynamics": {
+    "davis_a": 0.038,
+    "davis_b": 0.0019,
+    "c_aero_multiplier": 1.15
+  },
+  "audio": {
+    "default_vvvf_profile": "bullet_train:vvvf_gto_tilting"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "display_name": "HSR EMU Default (Shinkansen)",
+  "propulsion": {
+    "motor_rated_power_w": 275000.0,
+    "motor_rated_regen_power_w": 220000.0,
+    "max_consist_traction_power_w": 1100000.0,
+    "operational_max_speed_bps": 80.0
+  },
+  "bogie": {
+    "comfort_tilt_factor": 0.0,
+    "derail_tilt_factor": 0.0,
+    "max_tilt_deg": 0.0,
+    "hunting_threshold_bps": 85.0
+  },
+  "aerodynamics": {
+    "davis_a": 0.035,
+    "davis_b": 0.0018,
+    "c_aero_multiplier": 1.0
+  },
+  "audio": {
+    "default_vvvf_profile": "bullet_train:vvvf_sic_hsr"
+  }
+}

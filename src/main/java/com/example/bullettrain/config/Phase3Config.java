@@ -91,6 +91,14 @@ public final class Phase3Config {
             .comment("Stage 3B: Default cantilever arm block ID used when the selected mast block is not natively recognized as a CEE pole.")
             .define("stringer_default_arm_block", "minecraft:iron_bars");
 
+    public static final ModConfigSpec.BooleanValue EXPERIMENTAL_PHYSICAL_ROLL = BUILDER
+            .comment("Stage 3C (Experimental): Apply physical roll to Sable carriage sublevels via public PoseTweak + RailGlue.CONSTRAINTS at ForgeSablePrePhysicsTickEvent LOW. Default FALSE (visual-roll-only finalized safe default).")
+            .define("experimental_physical_roll", false);
+
+    public static final ModConfigSpec.DoubleValue EXPERIMENTAL_PHYSICAL_ROLL_MAX_DEG = BUILDER
+            .comment("Stage 3C (Experimental): Maximum clamped physical roll magnitude in degrees when experimental_physical_roll is enabled (default 18.0 deg).")
+            .defineInRange("experimental_physical_roll_max_deg", 18.0, 0.0, 20.0);
+
     static {
         BUILDER.pop();
     }
@@ -170,5 +178,13 @@ public final class Phase3Config {
 
     public static String stringerDefaultArmBlock() {
         return STRINGER_DEFAULT_ARM_BLOCK.get();
+    }
+
+    public static boolean experimentalPhysicalRoll() {
+        return EXPERIMENTAL_PHYSICAL_ROLL.get();
+    }
+
+    public static double experimentalPhysicalRollMaxDeg() {
+        return EXPERIMENTAL_PHYSICAL_ROLL_MAX_DEG.get();
     }
 }

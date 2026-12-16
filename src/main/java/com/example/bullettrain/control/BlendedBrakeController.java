@@ -116,6 +116,40 @@ public final class BlendedBrakeController {
             @Nullable CeeCircuitBridge.Phase4aEvaluation p4a,
             long obsTick
     ) {
+        return evaluate(
+                consistId,
+                serviceBrakeDemandBps2,
+                emergencyOrProtectionActive,
+                speedBps,
+                totalMass,
+                powerScale,
+                ceeEnabled,
+                electrifiedEmu,
+                activeEnergizedMotors,
+                -1.0,
+                -1.0,
+                step15,
+                p4a,
+                obsTick
+        );
+    }
+
+    public BlendedBrakeSnapshot evaluate(
+            UUID consistId,
+            double serviceBrakeDemandBps2,
+            boolean emergencyOrProtectionActive,
+            double speedBps,
+            double totalMass,
+            double powerScale,
+            boolean ceeEnabled,
+            boolean electrifiedEmu,
+            int activeEnergizedMotors,
+            double profileMotorRegenPowerW,
+            double profileMaxConsistPowerW,
+            @Nullable CeeCircuitBridge.ConsistStep15Observation step15,
+            @Nullable CeeCircuitBridge.Phase4aEvaluation p4a,
+            long obsTick
+    ) {
         ThermalState st = states.computeIfAbsent(consistId, k -> new ThermalState());
 
         // Passive convective cooling every tick (stronger airflow at higher speed)
@@ -224,10 +258,13 @@ public final class BlendedBrakeController {
             int units = Math.max(1, step15.connectedUnitCount());
             double maxPowerCapW;
             if (Phase3Config.enabled() && activeEnergizedMotors >= 0) {
-                maxPowerCapW = Math.min(
-                        Phase3Config.maxConsistTractionPowerW(),
-                        activeEnergizedMotors * Phase3Config.motorRatedRegenPowerW()
-                );
+                double perMotorRegen = profileMotorRegenPowerW >= 0.0
+                        ? profileMotorRegenPowerW
+                        : Phase3Config.motorRatedRegenPowerW();
+                double consistCap = profileMaxConsistPowerW > 0.0
+                        ? profileMaxConsistPowerW
+                        : Phase3Config.maxConsistTractionPowerW();
+                maxPowerCapW = Math.min(consistCap, activeEnergizedMotors * perMotorRegen);
             } else {
                 maxPowerCapW = Math.min(Phase1Config.maxTractionPowerW(), units * Phase1Config.maxUnitPowerW());
             }

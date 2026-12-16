@@ -62,6 +62,7 @@ public class TrainComputerBlockEntity extends KineticBlockEntity {
     private int lastSyncedBackupBucket = -1;
     private boolean lastSyncedPrimarySuOk;
     private boolean lastSyncedPrimaryAtoOk;
+    private String rollingStockProfileId = "";
 
     public TrainComputerBlockEntity(BlockEntityType<?> typeIn, BlockPos pos, BlockState state) {
         super(typeIn, pos, state);
@@ -213,6 +214,18 @@ public class TrainComputerBlockEntity extends KineticBlockEntity {
         return lastPrimaryAtoRpmOk || (backupRemainingTicks > 0 && lastPrimaryAtoRpmOk);
     }
 
+    public String getRollingStockProfileId() {
+        return rollingStockProfileId;
+    }
+
+    public void setRollingStockProfileId(String profileId) {
+        this.rollingStockProfileId = profileId != null ? profileId.trim() : "";
+        setChanged();
+        if (level != null && !level.isClientSide) {
+            sendData();
+        }
+    }
+
     @Override
     protected void write(CompoundTag compound, HolderLookup.Provider registries, boolean clientPacket) {
         super.write(compound, registries, clientPacket);
@@ -221,6 +234,9 @@ public class TrainComputerBlockEntity extends KineticBlockEntity {
         compound.putString("BackupSource", detectedBackupSource.wireName());
         compound.putBoolean("PrimarySuOk", lastPrimarySuOk);
         compound.putBoolean("PrimaryAtoOk", lastPrimaryAtoRpmOk);
+        if (rollingStockProfileId != null && !rollingStockProfileId.isEmpty()) {
+            compound.putString("RollingStockProfile", rollingStockProfileId);
+        }
     }
 
     @Override
@@ -230,6 +246,9 @@ public class TrainComputerBlockEntity extends KineticBlockEntity {
         this.maxBackupTicks = compound.getInt("MaxBackupTicks");
         this.lastPrimarySuOk = compound.getBoolean("PrimarySuOk");
         this.lastPrimaryAtoRpmOk = compound.getBoolean("PrimaryAtoOk");
+        this.rollingStockProfileId = compound.contains("RollingStockProfile")
+                ? compound.getString("RollingStockProfile")
+                : "";
         String src = compound.getString("BackupSource");
         this.detectedBackupSource = BackupSource.NONE;
         for (BackupSource candidate : BackupSource.values()) {

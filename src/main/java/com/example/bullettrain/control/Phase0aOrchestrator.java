@@ -6,12 +6,15 @@ import com.example.bullettrain.bridge.cee.CeeCircuitBridge;
 import com.example.bullettrain.bridge.cee.FeederTopologyIndex;
 import com.example.bullettrain.bridge.cee.NeoForgeCeeCircuitBridge;
 import com.example.bullettrain.bridge.cee.RegenAbsorberDevice;
+import com.example.bullettrain.bridge.loconautics.ExperimentalPhysicalRollController;
 import com.example.bullettrain.bridge.loconautics.TrainPhysicsBridge;
 import com.example.bullettrain.config.Phase0aConfig;
 import com.example.bullettrain.config.Phase0bConfig;
 import com.example.bullettrain.config.Phase1Config;
 import com.example.bullettrain.config.Phase2Config;
 import com.example.bullettrain.config.Phase3Config;
+import com.example.bullettrain.datapack.RollingStockProfile;
+import com.example.bullettrain.datapack.RollingStockProfileManager;
 import com.example.bullettrain.debug.Phase0aTelemetryLogger;
 import com.example.bullettrain.debug.Phase0bTelemetryLogger;
 import com.example.bullettrain.debug.Phase1aTelemetryLogger;
@@ -20,6 +23,7 @@ import com.example.bullettrain.debug.Phase2aTelemetryLogger;
 import com.example.bullettrain.debug.Phase2bTelemetryLogger;
 import com.example.bullettrain.catenary.CatenaryStringerManager;
 import com.example.bullettrain.debug.Phase3aTelemetryLogger;
+import com.example.bullettrain.debug.Phase3cTelemetryLogger;
 import com.example.bullettrain.network.ModNetworking;
 import com.example.bullettrain.network.SyncCarriageVisualPayload;
 import com.example.bullettrain.registry.ModBlocks;
@@ -51,6 +55,7 @@ import java.util.Set;
 import java.util.UUID;
 import javax.annotation.Nullable;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -91,6 +96,8 @@ public final class Phase0aOrchestrator {
     private final Phase2aTelemetryLogger phase2aTelemetryLogger;
     private final Phase2bTelemetryLogger phase2bTelemetryLogger;
     private final Phase3aTelemetryLogger phase3aTelemetryLogger;
+    private final Phase3cTelemetryLogger phase3cTelemetryLogger;
+    private final ExperimentalPhysicalRollController physicalRollController;
     private final TiltingBogieController tiltingController;
     private final TrainComputerMonitor computerMonitor;
     private final AtcController atcController;
@@ -115,6 +122,7 @@ public final class Phase0aOrchestrator {
     private final Map<UUID, AtoController.AtoCommand> lastAtoCommands = new HashMap<>();
     private final Map<UUID, BlendedBrakeController.BlendedBrakeSnapshot> lastBlendedBrakes = new HashMap<>();
     private final Map<UUID, AerodynamicsModel.AeroSnapshot> lastAeroSnapshots = new HashMap<>();
+    private final Map<UUID, RollingStockProfile> lastRollingStockProfiles = new HashMap<>();
     private final Map<UUID, SyncCarriageVisualPayload> lastSentCarVisuals = new HashMap<>();
     @Nullable
     private UUID selectedCommandConsistId;
@@ -145,6 +153,8 @@ public final class Phase0aOrchestrator {
         this.phase2aTelemetryLogger = new Phase2aTelemetryLogger();
         this.phase2bTelemetryLogger = new Phase2bTelemetryLogger();
         this.phase3aTelemetryLogger = new Phase3aTelemetryLogger();
+        this.phase3cTelemetryLogger = new Phase3cTelemetryLogger();
+        this.physicalRollController = new ExperimentalPhysicalRollController();
         this.tiltingController = new TiltingBogieController();
         this.computerMonitor = new TrainComputerMonitor();
         this.atcController = new AtcController();
@@ -162,6 +172,7 @@ public final class Phase0aOrchestrator {
                 this.phase2bTelemetryLogger,
                 this.phase3aTelemetryLogger
         );
+        this.physicsBridge.attachPhase3cComponents(this.phase3cTelemetryLogger, this.physicalRollController);
     }
 
     public void registerEvents() {
@@ -231,6 +242,19 @@ public final class Phase0aOrchestrator {
         return phase3aTelemetryLogger;
     }
 
+    public Phase3cTelemetryLogger phase3cTelemetryLogger() {
+        return phase3cTelemetryLogger;
+    }
+
+    public ExperimentalPhysicalRollController physicalRollController() {
+        return physicalRollController;
+    }
+
+    @Nullable
+    public RollingStockProfile getLastRollingStockProfile(UUID consistId) {
+        return lastRollingStockProfiles.get(consistId);
+    }
+
     public BlendedBrakeController blendedBrakeController() {
         return blendedBrakeController;
     }
@@ -270,7 +294,8 @@ public final class Phase0aOrchestrator {
                 || phase1bTelemetryLogger.isRecording()
                 || phase2aTelemetryLogger.isRecording()
                 || phase2bTelemetryLogger.isRecording()
-                || phase3aTelemetryLogger.isRecording();
+                || phase3aTelemetryLogger.isRecording()
+                || phase3cTelemetryLogger.isRecording();
     }
 
     // -------------------------------------------------------------------------
@@ -450,11 +475,48 @@ public final class Phase0aOrchestrator {
         lastDecisions.put(consistId, decision);
 
         // =====================================================================
-        // Step 2B (Stage 1B): Continuous cant, turnout, roll-rate, tilting bogey & hunting
+        // Step 2B (Stage 1B + Stage 3C): RollingStockProfile resolution + Continuous cant,
+        //         turnout, roll-rate, tilting bogey & hunting
         // =====================================================================
+        String persistedProfileId = computerMonitor.findPersistedProfileId(consist);
+        TiltingBogieController.ConsistDynamicsSnapshot prevStage1b = lastStage1bDynamics.get(consistId);
+        BogeyTier priorBogeyTier = prevStage1b != null ? prevStage1b.dominantBogeyTier() : BogeyTier.HIGH_SPEED;
+        RollingStockProfile profile = RollingStockProfileManager.resolveForConsist(
+                consistId,
+                consist.propulsionMode(),
+                priorBogeyTier,
+                persistedProfileId
+        );
+        long profileReloadGen = RollingStockProfileManager.reloadGeneration();
+
         TiltingBogieController.ConsistDynamicsSnapshot stage1b =
-                tiltingController.evaluateConsist(level, consist, cursor, speedBps);
+                tiltingController.evaluateConsist(level, consist, cursor, speedBps, profile);
+        if (stage1b.dominantBogeyTier() != priorBogeyTier) {
+            RollingStockProfile refined = RollingStockProfileManager.resolveForConsist(
+                    consistId,
+                    consist.propulsionMode(),
+                    stage1b.dominantBogeyTier(),
+                    persistedProfileId
+            );
+            if (!refined.id().equals(profile.id())) {
+                profile = refined;
+                stage1b = tiltingController.evaluateConsist(level, consist, cursor, speedBps, profile);
+            }
+        }
         lastStage1bDynamics.put(consistId, stage1b);
+        lastRollingStockProfiles.put(consistId, profile);
+
+        // Publish read-only per-carriage roll targets for Path A experimental physical roll evaluator
+        // (actual PoseTweak / RailGlue.CONSTRAINTS mutations occur strictly in ForgeSablePrePhysicsTickEvent LOW).
+        for (TiltingBogieController.CarDynamics cd : stage1b.perCar()) {
+            physicalRollController.publishTarget(
+                    cd.subLevelId(),
+                    cd.cantRad() + cd.tiltActualRad(),
+                    cd.innerRailLiftBlocks(),
+                    cd.worldFwdX(),
+                    cd.worldFwdZ()
+            );
+        }
 
         // =====================================================================
         // Step 2C (Stage 2A): TrainComputer 3-axis & Server-Side EB Latch, Digital ATC, ATO
@@ -472,11 +534,12 @@ public final class Phase0aOrchestrator {
                 : AtcController.AtcSnapshot.inactive();
         lastAtcSnapshots.put(consistId, atc);
 
+        double profileOpMaxBps = Math.min(90.0, profile.propulsion().operationalMaxSpeedBps());
         double engineCeilingBps = Math.min(
                 decision.envSpeedBps(),
                 Math.min(
                         Double.isFinite(stage1b.effectiveSpeedLimitBps()) ? stage1b.effectiveSpeedLimitBps() : Double.POSITIVE_INFINITY,
-                        Phase2Config.operationalMaxSpeedBps()
+                        profileOpMaxBps
                 )
         );
         AtoController.AtoCommand ato = phase2Enabled
@@ -485,10 +548,10 @@ public final class Phase0aOrchestrator {
         lastAtoCommands.put(consistId, ato);
 
         // =====================================================================
-        // Step 2D (Stage 2B): Davis aerodynamic resistance cache & tunnel/hood sensing
+        // Step 2D (Stage 2B + Stage 3C): Davis aerodynamic resistance cache & tunnel/hood sensing
         // =====================================================================
         AerodynamicsModel.AeroSnapshot aero = phase2Enabled
-                ? aerodynamicsModel.evaluate(level, consist, cursor, speedBps, totalMass)
+                ? aerodynamicsModel.evaluate(level, consist, cursor, speedBps, totalMass, profile, profileReloadGen)
                 : AerodynamicsModel.AeroSnapshot.disabled(speedBps);
         lastAeroSnapshots.put(consistId, aero);
 
@@ -516,7 +579,8 @@ public final class Phase0aOrchestrator {
                         || phase1aTelemetryLogger.isRecording()
                         || phase2aTelemetryLogger.isRecording()
                         || phase2bTelemetryLogger.isRecording()
-                        || phase3aTelemetryLogger.isRecording());
+                        || phase3aTelemetryLogger.isRecording()
+                        || phase3cTelemetryLogger.isRecording());
         double powerScale = usePhase1PowerModel
                 ? Phase1Config.mechanicalPowerScale()
                 : Phase0bConfig.mechanicalPowerScale();
@@ -651,6 +715,7 @@ public final class Phase0aOrchestrator {
                     || phase0bTelemetryLogger.isRecording()
                     || phase1aTelemetryLogger.isRecording()
                     || phase3aTelemetryLogger.isRecording()
+                    || phase3cTelemetryLogger.isRecording()
                     || hvBreakerOpen
                     || consistStep15.forceDisconnectActive()
                     || consistStep15.delayFaultActive()
@@ -774,6 +839,8 @@ public final class Phase0aOrchestrator {
                         ceeEnabled,
                         isElectrifiedEmu,
                         activeEnergizedMotors,
+                        profile.propulsion().motorRatedRegenPowerW(),
+                        profile.propulsion().maxConsistTractionPowerW(),
                         consistStep15,
                         p4a,
                         obsTick
@@ -1041,6 +1108,22 @@ public final class Phase0aOrchestrator {
                 activeBenchTag
         );
 
+        TrainPhysicsBridge.Phase3cTickContext phase3cCtx = new TrainPhysicsBridge.Phase3cTickContext(
+                profile.id().toString(),
+                profileReloadGen,
+                profile.propulsion().motorRatedPowerW(),
+                profile.propulsion().maxConsistTractionPowerW(),
+                profile.propulsion().operationalMaxSpeedBps(),
+                profile.bogie().maxTiltDeg(),
+                profile.aerodynamics().cAeroMultiplier(),
+                profile.audio().defaultVvvfProfile(),
+                aero.cAeroCached(),
+                aero.cAeroRecalcCountDuringMotion(),
+                aerodynamicsModel.getProfileReloadRecalcCount(consistId),
+                Math.toDegrees(stage1b.leadCantRad()),
+                Math.toDegrees(stage1b.leadTiltActualRad())
+        );
+
         long cmdGen = physicsBridge.getControllerGeneration(consistId);
         TrainPhysicsBridge.PhysicsCommand command = new TrainPhysicsBridge.PhysicsCommand(
                 physicsBridge.nextCommandId(),
@@ -1070,13 +1153,14 @@ public final class Phase0aOrchestrator {
                 phase1bCtx,
                 phase2aCtx,
                 phase2bCtx,
-                phase3aCtx
+                phase3aCtx,
+                phase3cCtx
         );
         physicsBridge.submitCommand(consistId, command, obs);
 
         // =====================================================================
-        // Step 5A (Stage 1B + Stage 2B + Stage 3A): Differential SyncCarriageVisualPayload broadcast
-        //           (carries visual roll + per-car M/T 3D VVVF audio metadata; ZERO BlockState writes)
+        // Step 5A (Stage 1B + Stage 2B + Stage 3A + Stage 3C): Differential SyncCarriageVisualPayload broadcast
+        //           (carries visual roll + per-car M/T 3D VVVF audio metadata + physicalRollApplied guard; ZERO BlockState writes)
         // =====================================================================
         boolean anyHvEnergized = isElectrifiedEmu && p4a != null && p4a.hvEnergizedUnits() > 0;
         boolean pantoRaised = isElectrifiedEmu && (consistStep15 == null || consistStep15.anyPantoConnected());
@@ -1085,7 +1169,7 @@ public final class Phase0aOrchestrator {
                 : 0.0f;
         float regenRatio = isElectrifiedEmu ? blended.regenAudioRatio() : 0.0f;
         float vvvfNotch = Math.max(tractionRatio, regenRatio);
-        String soundProfile = consistSoundProfiles.getOrDefault(consistId, Phase2Config.defaultSoundProfile());
+        String soundProfile = consistSoundProfiles.getOrDefault(consistId, profile.audio().defaultVvvfProfile());
         broadcastCarriageVisualsDiff(
                 level,
                 consist,
@@ -1101,7 +1185,8 @@ public final class Phase0aOrchestrator {
                 aero.inTunnel(),
                 aero.tunnelPressureNorm(),
                 soundProfile,
-                this.vvvfClientRecordRunNo
+                this.vvvfClientRecordRunNo,
+                physicalRollController.isEnabled()
         );
 
         // =====================================================================
@@ -1160,8 +1245,8 @@ public final class Phase0aOrchestrator {
                 double maxPowerCapW;
                 if (Phase3Config.enabled()) {
                     int activeConnMotors = consistStep15.activeConnectedMotors();
-                    double motorCapW = activeConnMotors * Phase3Config.motorRatedPowerW();
-                    maxPowerCapW = Math.min(Phase3Config.maxConsistTractionPowerW(), motorCapW);
+                    double motorCapW = activeConnMotors * profile.propulsion().motorRatedPowerW();
+                    maxPowerCapW = Math.min(profile.propulsion().maxConsistTractionPowerW(), motorCapW);
                     int connectedPantos = 0;
                     for (CeeCircuitBridge.PantoSnapshot ps : consistStep15.pantographs()) {
                         if (ps.connected()) {
@@ -1267,6 +1352,10 @@ public final class Phase0aOrchestrator {
         phase2aTelemetryLogger.stop();
         phase2bTelemetryLogger.stop();
         phase3aTelemetryLogger.stop();
+        phase3cTelemetryLogger.stop();
+        physicalRollController.clearAll();
+        RollingStockProfileManager.clearAssignments();
+        lastRollingStockProfiles.clear();
         CatenaryStringerManager.clearAll();
         TrainConsistSnapshot.clearEquipmentCaches();
         Phase1Config.clearRuntimeOverrides();
@@ -1996,12 +2085,13 @@ public final class Phase0aOrchestrator {
             boolean inTunnel,
             float tunnelPressureNorm,
             String soundProfile,
-            int vvvfRecordRunNo
+            int vvvfRecordRunNo,
+            boolean physicalRollApplied
     ) {
         if (level.players().isEmpty()) {
             return;
         }
-        String safeProfile = soundProfile != null && !soundProfile.isEmpty() ? soundProfile : "vvvf_sic_hsr";
+        String safeProfile = soundProfile != null && !soundProfile.isEmpty() ? soundProfile : "bullet_train:vvvf_sic_hsr";
         boolean isElectrifiedEmu = consist.isElectrifiedEmu();
         for (TiltingBogieController.CarDynamics cd : stage1b.perCar()) {
             TrainConsistSnapshot.CarSnapshot carSnap = consist.findCarBySubLevelId(cd.subLevelId());
@@ -2037,7 +2127,8 @@ public final class Phase0aOrchestrator {
                     carUnitEnergized,
                     motorOffX,
                     motorOffY,
-                    motorOffZ
+                    motorOffZ,
+                    physicalRollApplied
             );
             SyncCarriageVisualPayload prev = lastSentCarVisuals.get(cd.subLevelId());
             boolean changed = prev == null
@@ -2059,6 +2150,7 @@ public final class Phase0aOrchestrator {
                     || Math.abs(prev.motorOffsetX() - next.motorOffsetX()) > 0.05f
                     || Math.abs(prev.motorOffsetY() - next.motorOffsetY()) > 0.05f
                     || Math.abs(prev.motorOffsetZ() - next.motorOffsetZ()) > 0.05f
+                    || prev.physicalRollApplied() != next.physicalRollApplied()
                     || (obsTick - prev.serverTick()) >= 10L;
             if (changed) {
                 lastSentCarVisuals.put(cd.subLevelId(), next);
@@ -2623,6 +2715,121 @@ public final class Phase0aOrchestrator {
                         s1b.huntingWarning()
                 ));
             }
+        }
+        return sb.toString();
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 3 Stage 3C Command Facade (used by /btdebug phase3c ...)
+    // -------------------------------------------------------------------------
+
+    public Path startPhase3cRecording(MinecraftServer server, String testId, int runNo) throws IOException {
+        List<UUID> ids = commandTargetTrainIds();
+        resetAllOriginsForRecording(ids);
+        aerodynamicsModel.resetAllMotionRecalcCounters();
+        return phase3cTelemetryLogger.startDrive(server.getServerDirectory(), testId, runNo);
+    }
+
+    @Nullable
+    public Path stopPhase3cRecording() {
+        Path file = phase3cTelemetryLogger.currentFile();
+        int rows = phase3cTelemetryLogger.stop();
+        if (!isAnyRecordingActive()) {
+            physicsBridge.setTelemetryTargetTrain(null);
+        }
+        return rows >= 0 ? file : null;
+    }
+
+    public int setConsistRollingStockProfileAll(@Nullable ResourceLocation profileId) {
+        List<UUID> ids = commandTargetTrainIds();
+        int updated = 0;
+        for (UUID id : ids) {
+            boolean ok = RollingStockProfileManager.setConsistProfile(id, profileId);
+            if (ok) {
+                TrainConsistSnapshot consist = lastConsists.get(id);
+                if (consist != null) {
+                    computerMonitor.writePersistedProfileId(consist, profileId != null ? profileId.toString() : null);
+                }
+                updated++;
+            }
+        }
+        return updated;
+    }
+
+    public void setExperimentalPhysicalRollOverride(@Nullable Boolean enabled) {
+        physicalRollController.setRuntimeOverride(enabled);
+    }
+
+    public boolean isExperimentalPhysicalRollEnabled() {
+        return physicalRollController.isEnabled();
+    }
+
+    public String formatPhase3cStatus(@Nullable ServerLevel level) {
+        RollingStockProfileManager.ReloadStats stats = RollingStockProfileManager.lastStats();
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(
+                Locale.ROOT,
+                "recording=%s(%s) target=%s reload_gen=%d profiles=%d(loaded=%d,skip=%d,clamp=%d) phys_roll=%s(cfg=%s,ov=%s,max=%.1fdeg) tick_ms=%.2f",
+                phase3cTelemetryLogger.isRecording(),
+                phase3cTelemetryLogger.isRecording()
+                        ? (phase3cTelemetryLogger.currentFile() != null ? phase3cTelemetryLogger.currentFile().getFileName() : "active")
+                                + " rows=" + phase3cTelemetryLogger.rowsWritten()
+                        : "idle",
+                selectedCommandConsistId != null ? shortId(selectedCommandConsistId) : "all",
+                stats.reloadGeneration(),
+                stats.totalProfiles(),
+                stats.loadedFromDatapack(),
+                stats.skippedMalformedCount(),
+                stats.clampedFieldCount(),
+                physicalRollController.isEnabled(),
+                Phase3Config.experimentalPhysicalRoll(),
+                physicalRollController.getRuntimeOverride() != null ? physicalRollController.getRuntimeOverride() : "cfg",
+                Phase3Config.experimentalPhysicalRollMaxDeg(),
+                this.lastServerTickMs
+        ));
+        List<UUID> ids = activeTrainIds();
+        sb.append(" consists=").append(ids.size()).append(" cars=").append(totalActiveCarCount());
+        for (UUID id : ids) {
+            TrainConsistSnapshot consist = lastConsists.get(id);
+            RollingStockProfile prof = lastRollingStockProfiles.get(id);
+            AerodynamicsModel.AeroSnapshot ae = lastAeroSnapshots.get(id);
+            ExperimentalPhysicalRollController.RollObservation ro = consist != null
+                    ? physicalRollController.getObservation(consist.leadCar().subLevelId())
+                    : ExperimentalPhysicalRollController.RollObservation.INACTIVE;
+            sb.append(String.format(
+                    Locale.ROOT,
+                    "\n  [%s:%dcar] mode=%s v=%.2fb/s prof=%s(motor=%.0fkW,maxP=%.0fkW,vMax=%.1f,tilt=%.1f,cMult=%.2f,vvvf=%s)",
+                    shortId(id),
+                    consist != null ? consist.carCount() : 1,
+                    consist != null ? consist.propulsionMode().wireName() : "UNKNOWN",
+                    physicsBridge.getLastMeasuredSpeedBps(id),
+                    prof != null ? prof.id() : "none",
+                    prof != null ? prof.propulsion().motorRatedPowerW() / 1000.0 : 0.0,
+                    prof != null ? prof.propulsion().maxConsistTractionPowerW() / 1000.0 : 0.0,
+                    prof != null ? prof.propulsion().operationalMaxSpeedBps() : 0.0,
+                    prof != null ? prof.bogie().maxTiltDeg() : 0.0,
+                    prof != null ? prof.aerodynamics().cAeroMultiplier() : 1.0,
+                    prof != null ? prof.audio().defaultVvvfProfile() : "none"
+            ));
+            if (ae != null) {
+                sb.append(String.format(
+                        Locale.ROOT,
+                        " aero(C=%.4f,mRecalc=%d,rRecalc=%d)",
+                        ae.cAeroCached(),
+                        ae.cAeroRecalcCountDuringMotion(),
+                        aerodynamicsModel.getProfileReloadRecalcCount(id)
+                ));
+            }
+            sb.append(String.format(
+                    Locale.ROOT,
+                    " roll(phys=%s,tgt=%.2fdeg,act=%.2fdeg,err=%.2fdeg,stress=%.3f,glue=%s)",
+                    ro.physicalRollActive(),
+                    ro.targetRollDeg(),
+                    ro.actualPhysicalRollDeg(),
+                    ro.rollErrorDeg(),
+                    ro.couplingStress(),
+                    ro.glueFrameAligned()
+            ));
         }
         return sb.toString();
     }

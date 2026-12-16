@@ -42,6 +42,7 @@ public final class ClientCarriageVisualCache {
         public float motorOffsetX;
         public float motorOffsetY;
         public float motorOffsetZ;
+        public boolean physicalRollApplied;
         public long lastUpdateTick;
         public boolean initialized;
 
@@ -112,6 +113,7 @@ public final class ClientCarriageVisualCache {
         state.motorOffsetX = payload.motorOffsetX();
         state.motorOffsetY = payload.motorOffsetY();
         state.motorOffsetZ = payload.motorOffsetZ();
+        state.physicalRollApplied = payload.physicalRollApplied();
         state.lastUpdateTick = payload.serverTick();
     }
 

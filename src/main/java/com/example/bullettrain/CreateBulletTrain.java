@@ -13,8 +13,10 @@ import com.example.bullettrain.debug.Phase1bCommands;
 import com.example.bullettrain.debug.Phase2aCommands;
 import com.example.bullettrain.debug.Phase2bCommands;
 import com.example.bullettrain.catenary.CatenaryStringerManager;
+import com.example.bullettrain.datapack.RollingStockProfileManager;
 import com.example.bullettrain.debug.Phase3aCommands;
 import com.example.bullettrain.debug.Phase3bCommands;
+import com.example.bullettrain.debug.Phase3cCommands;
 import com.example.bullettrain.network.ModNetworking;
 import com.example.bullettrain.registry.ModBlockEntities;
 import com.example.bullettrain.registry.ModBlocks;
@@ -56,6 +58,7 @@ public class CreateBulletTrain {
     private final Phase2bCommands phase2bCommands;
     private final Phase3aCommands phase3aCommands;
     private final Phase3bCommands phase3bCommands;
+    private final Phase3cCommands phase3cCommands;
 
     public CreateBulletTrain(IEventBus modEventBus, ModContainer modContainer) {
         modContainer.registerConfig(ModConfig.Type.COMMON, Phase0aConfig.SPEC, "bullet_train-phase0a.toml");
@@ -81,6 +84,7 @@ public class CreateBulletTrain {
         this.phase2bCommands = new Phase2bCommands(this.phase0aOrchestrator);
         this.phase3aCommands = new Phase3aCommands(this.phase0aOrchestrator);
         this.phase3bCommands = new Phase3bCommands(this.phase0aOrchestrator);
+        this.phase3cCommands = new Phase3cCommands(this.phase0aOrchestrator);
 
         modEventBus.addListener(this::onCommonSetup);
         modEventBus.addListener(ModNetworking::onRegisterPayloadHandlers);
@@ -94,9 +98,12 @@ public class CreateBulletTrain {
         NeoForge.EVENT_BUS.addListener(this.phase2bCommands::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(this.phase3aCommands::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(this.phase3bCommands::onRegisterCommands);
+        NeoForge.EVENT_BUS.addListener(this.phase3cCommands::onRegisterCommands);
+        NeoForge.EVENT_BUS.addListener(RollingStockProfileManager::onAddReloadListeners);
+        NeoForge.EVENT_BUS.addListener(RollingStockProfileManager::onDatapackSync);
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent e) -> CatenaryStringerManager.clearPlayer(e.getEntity().getUUID()));
 
-        LOGGER.info("[Phase3B] Initialized Create : Bullet Train ({})", MODID);
+        LOGGER.info("[Phase3C] Initialized Create : Bullet Train ({})", MODID);
     }
 
     private void onCommonSetup(FMLCommonSetupEvent event) {
