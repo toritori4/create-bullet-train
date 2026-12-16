@@ -1,7 +1,11 @@
 package com.example.bullettrain.client;
 
 import com.example.bullettrain.client.gui.CantConfigScreen;
+import com.example.bullettrain.network.CatenaryStringerActionPayload;
 import com.example.bullettrain.network.ClientCarriageVisualCache;
+import com.example.bullettrain.network.ClientCatenaryPreviewCache;
+import com.example.bullettrain.network.ModNetworking;
+import com.example.bullettrain.registry.ModItems;
 import com.example.bullettrain.client.visual.ClientVisualRollTracker;
 import com.example.bullettrain.track.ClientTrackCantCache;
 import com.example.bullettrain.track.HighSpeedTrackBlockEntity;
@@ -88,7 +92,27 @@ public final class ClientTrackInteractionHandler {
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer player = mc.player;
         Level level = mc.level;
-        if (player == null || level == null || player.isShiftKeyDown()) {
+        if (player == null || level == null) {
+            return;
+        }
+        // Stage 3B: Catenary Stringer curved Bezier midpoint selection (ZERO conflict with Create Wrench!)
+        if (player.getMainHandItem().is(ModItems.CATENARY_STRINGER.get()) && !player.isShiftKeyDown()) {
+            TrackBlockOutline.BezierPointSelection selection = TrackBlockOutline.result;
+            if (selection != null && selection.blockEntity() != null && selection.loc() != null) {
+                event.setCanceled(true);
+                event.setSwingHand(true);
+                ModNetworking.sendCatenaryStringerActionToServer(
+                        CatenaryStringerActionPayload.selectBezier(
+                                selection.blockEntity().getBlockPos(),
+                                selection.loc().curveTarget(),
+                                selection.loc().segment(),
+                                selection.vec()
+                        )
+                );
+            }
+            return;
+        }
+        if (player.isShiftKeyDown()) {
             return;
         }
         if (!AllItems.WRENCH.isIn(player.getMainHandItem())) {
@@ -144,5 +168,6 @@ public final class ClientTrackInteractionHandler {
         ClientTrackCantCache.clear();
         ClientCarriageVisualCache.clear();
         ClientVisualRollTracker.clear();
+        ClientCatenaryPreviewCache.clear();
     }
 }

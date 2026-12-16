@@ -1,6 +1,7 @@
 package com.example.bullettrain.registry;
 
 import com.example.bullettrain.CreateBulletTrain;
+import com.example.bullettrain.item.CatenaryStringerItem;
 import com.example.bullettrain.track.TransponderEdgePoint;
 import com.simibubi.create.content.trains.track.TrackBlockItem;
 import com.simibubi.create.content.trains.track.TrackTargetingBlockItem;
@@ -70,6 +71,11 @@ public final class ModItems {
     public static final DeferredItem<BlockItem> REGEN_ABSORBER = ITEMS.registerSimpleBlockItem(
             "regen_absorber",
             ModBlocks.REGEN_ABSORBER
+    );
+
+    public static final DeferredItem<CatenaryStringerItem> CATENARY_STRINGER = ITEMS.register(
+            "catenary_stringer",
+            () -> new CatenaryStringerItem(new Item.Properties())
     );
 
     private ModItems() {

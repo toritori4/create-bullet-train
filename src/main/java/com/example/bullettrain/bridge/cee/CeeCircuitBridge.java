@@ -473,6 +473,12 @@ public interface CeeCircuitBridge {
      */
     void bypassNonElectrifiedConsist(ServerLevel level, UUID consistId);
 
+    /**
+     * Phase 3 Stage 3B: Forces an immediate non-blocking refresh of the per-dimension
+     * {@link FeederTopologyIndex} after static catenary deployment or undo.
+     */
+    void forceRefreshFeederTopology(ServerLevel level);
+
     void removeTrain(UUID trainId);
 
     void clearAll();

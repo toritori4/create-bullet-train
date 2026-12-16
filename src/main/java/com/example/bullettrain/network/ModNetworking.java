@@ -1,10 +1,14 @@
 package com.example.bullettrain.network;
 
 import com.example.bullettrain.CreateBulletTrain;
+import com.example.bullettrain.catenary.CatenaryStringerManager;
+import com.example.bullettrain.item.CatenaryStringerState;
 import com.example.bullettrain.track.ClientTrackCantCache;
 import com.example.bullettrain.track.HighSpeedTrackSavedData;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
@@ -12,10 +16,11 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 /**
  * Registers NeoForge 1.21.1 {@code CustomPacketPayload} channels for Stage 1B track cant synchronization,
- * {@code CantConfigScreen} edits, and differential carriage visual sync.
+ * {@code CantConfigScreen} edits, differential carriage visual sync, and Stage 3B catenary stringer
+ * selection / preview synchronization.
  */
 public final class ModNetworking {
-    private static final String PROTOCOL_VERSION = "1";
+    private static final String PROTOCOL_VERSION = "2";
 
     private ModNetworking() {
     }
@@ -33,10 +38,20 @@ public final class ModNetworking {
                 SyncCarriageVisualPayload.STREAM_CODEC,
                 ModNetworking::handleSyncCarriageVisual
         );
+        registrar.playToClient(
+                SyncCatenaryPreviewPayload.TYPE,
+                SyncCatenaryPreviewPayload.STREAM_CODEC,
+                ModNetworking::handleSyncCatenaryPreview
+        );
         registrar.playToServer(
                 UpdateTrackCantPayload.TYPE,
                 UpdateTrackCantPayload.STREAM_CODEC,
                 ModNetworking::handleUpdateTrackCant
+        );
+        registrar.playToServer(
+                CatenaryStringerActionPayload.TYPE,
+                CatenaryStringerActionPayload.STREAM_CODEC,
+                ModNetworking::handleCatenaryStringerAction
         );
     }
 
@@ -50,6 +65,10 @@ public final class ModNetworking {
 
     private static void handleSyncCarriageVisual(SyncCarriageVisualPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> ClientCarriageVisualCache.apply(payload));
+    }
+
+    private static void handleSyncCatenaryPreview(SyncCatenaryPreviewPayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> ClientCatenaryPreviewCache.apply(payload));
     }
 
     private static void handleUpdateTrackCant(UpdateTrackCantPayload payload, IPayloadContext context) {
@@ -69,6 +88,47 @@ public final class ModNetworking {
         });
     }
 
+    private static void handleCatenaryStringerAction(CatenaryStringerActionPayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (!(context.player() instanceof ServerPlayer player)) {
+                return;
+            }
+            if (!(player.level() instanceof ServerLevel serverLevel)) {
+                return;
+            }
+            ItemStack stack = CatenaryStringerManager.findHeldStringer(player);
+            if (stack.isEmpty() && payload.action() != CatenaryStringerActionPayload.Action.UNDO_LAST) {
+                return;
+            }
+            switch (payload.action()) {
+                case SELECT_BEZIER_POINT -> {
+                    // Reach validation (Bezier curves can extend up to ~96 blocks from anchor BE)
+                    if (player.position().distanceToSqr(payload.hitX(), payload.hitY(), payload.hitZ()) > 16.0 * 16.0) {
+                        return;
+                    }
+                    CatenaryStringerState.AnchorSelection anchor = CatenaryStringerState.AnchorSelection.bezierPoint(
+                            serverLevel.dimension().location(),
+                            payload.anchorPos(),
+                            payload.curveTarget(),
+                            payload.curveSegment(),
+                            new Vec3(payload.hitX(), payload.hitY(), payload.hitZ())
+                    );
+                    CatenaryStringerManager.handleAnchorSelection(player, serverLevel, stack, anchor);
+                }
+                case UPDATE_SETTINGS -> CatenaryStringerManager.handleUpdateSettings(
+                        player,
+                        serverLevel,
+                        payload.connectionMode(),
+                        payload.supportMode(),
+                        payload.wireHeightOffset()
+                );
+                case CONFIRM_DEPLOY -> CatenaryStringerManager.handleConfirmDeploy(player, serverLevel, stack);
+                case CANCEL_SELECTION -> CatenaryStringerManager.handleCancelSelection(player, stack);
+                case UNDO_LAST -> CatenaryStringerManager.handleUndo(player, serverLevel);
+            }
+        });
+    }
+
     public static void sendToDimension(ServerLevel level, SyncTrackCantPayload payload) {
         if (level.players().isEmpty()) {
             return;
@@ -80,6 +140,10 @@ public final class ModNetworking {
         PacketDistributor.sendToPlayer(player, payload);
     }
 
+    public static void sendToPlayer(ServerPlayer player, SyncCatenaryPreviewPayload payload) {
+        PacketDistributor.sendToPlayer(player, payload);
+    }
+
     public static void sendCarriageVisual(ServerLevel level, SyncCarriageVisualPayload payload) {
         if (level.players().isEmpty()) {
             return;
@@ -88,6 +152,10 @@ public final class ModNetworking {
     }
 
     public static void sendUpdateTrackCantToServer(UpdateTrackCantPayload payload) {
+        PacketDistributor.sendToServer(payload);
+    }
+
+    public static void sendCatenaryStringerActionToServer(CatenaryStringerActionPayload payload) {
         PacketDistributor.sendToServer(payload);
     }
 }

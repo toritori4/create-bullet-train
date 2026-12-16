@@ -1943,6 +1943,17 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
     }
 
     @Override
+    public void forceRefreshFeederTopology(ServerLevel level) {
+        if (level == null || level.getServer() == null) {
+            return;
+        }
+        InfrastructureSavedData sd = InfrastructureSavedData.load(level);
+        FeederTopologyIndex feederIndex = feederIndices.computeIfAbsent(level.dimension(), k -> new FeederTopologyIndex());
+        long tick = level.getServer().getTickCount();
+        feederIndex.refresh(sd, null, tick, true);
+    }
+
+    @Override
     public void removeTrain(UUID trainId) {
         TrainCircuitSlot slot = slots.remove(trainId);
         if (slot != null) {

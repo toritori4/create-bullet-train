@@ -33,6 +33,7 @@ public final class ModCreativeTabs {
                         output.accept(ModItems.COMPACT_UPS.get());
                         output.accept(ModItems.TRANSPONDER.get());
                         output.accept(ModItems.REGEN_ABSORBER.get());
+                        output.accept(ModItems.CATENARY_STRINGER.get());
                     })
                     .build()
     );

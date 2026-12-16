@@ -1,16 +1,20 @@
 package com.example.bullettrain;
 
+import com.example.bullettrain.client.CatenaryStringerPreviewRenderer;
 import com.example.bullettrain.client.ClientTrackInteractionHandler;
+import com.example.bullettrain.client.gui.CatenaryStringerConfigScreen;
 import com.example.bullettrain.client.sound.ClientVvvfSoundManager;
 import com.example.bullettrain.client.sound.VvvfSoundProfile;
 import com.example.bullettrain.client.visual.BogeyPantographRenderer;
 import com.example.bullettrain.client.visual.BogeyPantographVisual;
 import com.example.bullettrain.client.visual.HighSpeedTrackRenderer;
 import com.example.bullettrain.client.visual.HighSpeedTrackVisual;
+import com.example.bullettrain.item.CatenaryStringerUiHook;
 import com.example.bullettrain.registry.ModBlockEntities;
 import com.example.bullettrain.track.ClientTrackUiHook;
 import com.simibubi.create.content.trains.bogey.BogeyBlockEntityRenderer;
 import dev.engine_room.flywheel.lib.visualization.SimpleBlockEntityVisualizer;
+import net.createmod.catnip.gui.ScreenOpener;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -56,9 +60,11 @@ public class CreateBulletTrainClient {
                     .apply();
 
             ClientTrackUiHook.registerOpener(ClientTrackInteractionHandler::openCantConfig);
+            CatenaryStringerUiHook.registerOpener(stack -> ScreenOpener.open(new CatenaryStringerConfigScreen(stack)));
             ClientTrackInteractionHandler.register();
+            CatenaryStringerPreviewRenderer.register();
             ClientVvvfSoundManager.register();
-            CreateBulletTrain.LOGGER.info("[Phase2B] Registered Flywheel visuals, CantConfigScreen, and 4-layer VVVF client sound manager");
+            CreateBulletTrain.LOGGER.info("[Phase3B] Registered Flywheel visuals, CantConfigScreen, CatenaryStringerPreviewRenderer, and 4-layer VVVF client sound manager");
         });
     }
 

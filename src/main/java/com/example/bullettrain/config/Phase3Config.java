@@ -47,6 +47,50 @@ public final class Phase3Config {
             .comment("If true, consists with 0 physical traction_motor and 0 physical pantograph blocks fall back to legacy Phase 1/2 virtual EMU mode (default false: strictly physical block auto-detection).")
             .define("allow_virtual_legacy_emu_fallback", false);
 
+    public static final ModConfigSpec.IntValue STRINGER_MAX_DEPLOY_DISTANCE_BLOCKS = BUILDER
+            .comment("Stage 3B: Maximum route length in blocks for a single catenary stringer deployment (default 256, max 512).")
+            .defineInRange("stringer_max_deploy_distance_blocks", 256, 16, 512);
+
+    public static final ModConfigSpec.IntValue STRINGER_STRAIGHT_SPAN_BLOCKS = BUILDER
+            .comment("Stage 3B: Nominal straight-track catenary span length in blocks (clamped to CEE maxCatenaryLength - 1; default 28).")
+            .defineInRange("stringer_straight_span_blocks", 28, 8, 63);
+
+    public static final ModConfigSpec.IntValue STRINGER_MIN_CURVE_SPAN_BLOCKS = BUILDER
+            .comment("Stage 3B: Minimum adaptive span length in blocks on tight curves (default 6).")
+            .defineInRange("stringer_min_curve_span_blocks", 6, 4, 16);
+
+    public static final ModConfigSpec.DoubleValue STRINGER_MAX_SAGITTA_BLOCKS = BUILDER
+            .comment("Stage 3B: Maximum chord-to-arc sagitta h = L^2/(8R) in blocks used for curve span shortening (default 0.35).")
+            .defineInRange("stringer_max_sagitta_blocks", 0.35, 0.05, 1.0);
+
+    public static final ModConfigSpec.DoubleValue STRINGER_MAX_SNAPPED_HORIZ_ERROR_BLOCKS = BUILDER
+            .comment("Stage 3B: Post-snap maximum allowed horizontal distance (blocks) between snapped integer chord and curve centerline before auto-bisection (default 0.95; < 1.25 pantograph shoe half-width).")
+            .defineInRange("stringer_max_snapped_horiz_error_blocks", 0.95, 0.25, 1.20);
+
+    public static final ModConfigSpec.DoubleValue STRINGER_MAX_SNAPPED_VERT_ERROR_BLOCKS = BUILDER
+            .comment("Stage 3B: Post-snap maximum allowed vertical distance (blocks) between snapped wire chord and rail target wire height on grades before auto-bisection (default 1.40; < 2.0 vertical reach).")
+            .defineInRange("stringer_max_snapped_vert_error_blocks", 1.40, 0.30, 1.90);
+
+    public static final ModConfigSpec.IntValue STRINGER_AIR_SECTION_GAP_BLOCKS = BUILDER
+            .comment("Stage 3B: Unconnected galvanic separation gap width in blocks for AIR_SECTION mode (default 2, configurable 2..4).")
+            .defineInRange("stringer_air_section_gap_blocks", 2, 2, 4);
+
+    public static final ModConfigSpec.IntValue STRINGER_COPPER_WIRE_PER_SPAN = BUILDER
+            .comment("Stage 3B: Survival copper_wire consumption per connected catenary span (default 4, matching CEE wiresPerSpool; copper_wire_spool is accepted as wiresPerSpool equivalent with empty_spool returned).")
+            .defineInRange("stringer_copper_wire_per_span", 4, 1, 16);
+
+    public static final ModConfigSpec.IntValue STRINGER_TUNNEL_CEILING_SCAN_BLOCKS = BUILDER
+            .comment("Stage 3B: Upward scan distance (blocks above target wire Y) used by AUTO_TUNNEL mode to detect tunnel ceilings (default 3).")
+            .defineInRange("stringer_tunnel_ceiling_scan_blocks", 3, 1, 6);
+
+    public static final ModConfigSpec.ConfigValue<String> STRINGER_DEFAULT_MAST_BLOCK = BUILDER
+            .comment("Stage 3B: Default mast block ID used by SINGLE_MAST / AUTO_TUNNEL (outdoor) when offhand holds no valid building block.")
+            .define("stringer_default_mast_block", "minecraft:deepslate_brick_wall");
+
+    public static final ModConfigSpec.ConfigValue<String> STRINGER_DEFAULT_ARM_BLOCK = BUILDER
+            .comment("Stage 3B: Default cantilever arm block ID used when the selected mast block is not natively recognized as a CEE pole.")
+            .define("stringer_default_arm_block", "minecraft:iron_bars");
+
     static {
         BUILDER.pop();
     }
@@ -82,5 +126,49 @@ public final class Phase3Config {
 
     public static boolean allowVirtualLegacyEmuFallback() {
         return ALLOW_VIRTUAL_LEGACY_EMU_FALLBACK.get();
+    }
+
+    public static int stringerMaxDeployDistanceBlocks() {
+        return STRINGER_MAX_DEPLOY_DISTANCE_BLOCKS.get();
+    }
+
+    public static int stringerStraightSpanBlocks() {
+        return STRINGER_STRAIGHT_SPAN_BLOCKS.get();
+    }
+
+    public static int stringerMinCurveSpanBlocks() {
+        return STRINGER_MIN_CURVE_SPAN_BLOCKS.get();
+    }
+
+    public static double stringerMaxSagittaBlocks() {
+        return STRINGER_MAX_SAGITTA_BLOCKS.get();
+    }
+
+    public static double stringerMaxSnappedHorizErrorBlocks() {
+        return STRINGER_MAX_SNAPPED_HORIZ_ERROR_BLOCKS.get();
+    }
+
+    public static double stringerMaxSnappedVertErrorBlocks() {
+        return STRINGER_MAX_SNAPPED_VERT_ERROR_BLOCKS.get();
+    }
+
+    public static int stringerAirSectionGapBlocks() {
+        return STRINGER_AIR_SECTION_GAP_BLOCKS.get();
+    }
+
+    public static int stringerCopperWirePerSpan() {
+        return STRINGER_COPPER_WIRE_PER_SPAN.get();
+    }
+
+    public static int stringerTunnelCeilingScanBlocks() {
+        return STRINGER_TUNNEL_CEILING_SCAN_BLOCKS.get();
+    }
+
+    public static String stringerDefaultMastBlock() {
+        return STRINGER_DEFAULT_MAST_BLOCK.get();
+    }
+
+    public static String stringerDefaultArmBlock() {
+        return STRINGER_DEFAULT_ARM_BLOCK.get();
     }
 }

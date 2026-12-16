@@ -68,15 +68,19 @@ public final class Phase3aTelemetryLogger {
     }
 
     public synchronized Path start(MinecraftServer server, String testId, int runNo) throws IOException {
+        return start(server, "phase3a", testId, runNo);
+    }
+
+    public synchronized Path start(MinecraftServer server, String phaseDir, String testId, int runNo) throws IOException {
         stop();
         String sanitized = testId.replaceAll("[^a-zA-Z0-9_\\-]", "_");
         if (sanitized.isEmpty()) {
-            sanitized = "stage3a";
+            sanitized = phaseDir;
         }
         Path dir = server.getServerDirectory()
                 .resolve("logs")
                 .resolve("bullet_train")
-                .resolve("phase3a");
+                .resolve(phaseDir);
         Files.createDirectories(dir);
 
         Path file = dir.resolve(sanitized + "_run" + runNo + ".csv");

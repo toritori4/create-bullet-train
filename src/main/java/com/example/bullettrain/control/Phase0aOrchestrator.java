@@ -18,6 +18,7 @@ import com.example.bullettrain.debug.Phase1aTelemetryLogger;
 import com.example.bullettrain.debug.Phase1bTelemetryLogger;
 import com.example.bullettrain.debug.Phase2aTelemetryLogger;
 import com.example.bullettrain.debug.Phase2bTelemetryLogger;
+import com.example.bullettrain.catenary.CatenaryStringerManager;
 import com.example.bullettrain.debug.Phase3aTelemetryLogger;
 import com.example.bullettrain.network.ModNetworking;
 import com.example.bullettrain.network.SyncCarriageVisualPayload;
@@ -169,6 +170,7 @@ public final class Phase0aOrchestrator {
         }
         this.physicsBridge.registerEventListeners();
         this.ceeBridge.registerEvents();
+        CatenaryStringerManager.bindCeeBridge(this.ceeBridge);
         NeoForge.EVENT_BUS.addListener(this::onLevelTickPost);
         NeoForge.EVENT_BUS.addListener(this::onServerStopping);
         NeoForge.EVENT_BUS.addListener(this::onPlayerLoggedIn);
@@ -1265,6 +1267,7 @@ public final class Phase0aOrchestrator {
         phase2aTelemetryLogger.stop();
         phase2bTelemetryLogger.stop();
         phase3aTelemetryLogger.stop();
+        CatenaryStringerManager.clearAll();
         TrainConsistSnapshot.clearEquipmentCaches();
         Phase1Config.clearRuntimeOverrides();
         tiltingController.clearAll();
@@ -2524,7 +2527,18 @@ public final class Phase0aOrchestrator {
         List<UUID> ids = commandTargetTrainIds();
         resetAllOriginsForRecording(ids);
         TrainConsistSnapshot.resetEquipmentScanCount();
-        return phase3aTelemetryLogger.start(server, testId, runNo);
+        return phase3aTelemetryLogger.start(server, "phase3a", testId, runNo);
+    }
+
+    public Path startPhase3bRecording(MinecraftServer server, String testId, int runNo) throws IOException {
+        List<UUID> ids = commandTargetTrainIds();
+        resetAllOriginsForRecording(ids);
+        TrainConsistSnapshot.resetEquipmentScanCount();
+        return phase3aTelemetryLogger.start(server, "phase3b", testId, runNo);
+    }
+
+    public double lastServerTickMs() {
+        return this.lastServerTickMs;
     }
 
     @Nullable
