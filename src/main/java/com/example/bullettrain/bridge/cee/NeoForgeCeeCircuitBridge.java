@@ -437,6 +437,30 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                     topologyOrStateBumped = true;
                 }
             }
+        } else if (slot.breakerMode == HvBusCoupler.BreakerMode.TIE_OPEN && tieIdx >= 0) {
+            // Stage 3A §1.2: Inter-unit tie breaker forced OPEN; Unit 0 and Unit 1 operate independently
+            boolean prevTieClosed = slot.tieBreakerClosed;
+            if (slot.tieBreakerClosed) {
+                slot.tieBreakerClosed = false;
+                tieJustOpened = true;
+                topologyOrStateBumped = true;
+            }
+            for (int k = 0; k < slot.couplers.length; k++) {
+                slot.couplers[k].setHvBreakerClosed(k != tieIdx);
+            }
+            List<Integer> unit0Pantos = new ArrayList<>();
+            List<Integer> unit1Pantos = new ArrayList<>();
+            for (int i = 0; i < pantoCount; i++) {
+                PantoSlot p = slot.pantoSlots.get(i);
+                (p.canonicalCarIdx <= tieIdx ? unit0Pantos : unit1Pantos).add(i);
+            }
+            boolean changed0 = updateConductingBusGroupBbm(
+                    slot, consist, unit0Pantos, rawContact, rawFeeder, rawSpan, rawT, tieJustOpened && prevTieClosed
+            );
+            boolean changed1 = updateConductingBusGroupBbm(
+                    slot, consist, unit1Pantos, rawContact, rawFeeder, rawSpan, rawT, tieJustOpened && prevTieClosed
+            );
+            topologyOrStateBumped |= (changed0 || changed1);
         } else if (slot.breakerMode == HvBusCoupler.BreakerMode.AUTO && tieIdx >= 0 && pantoCount >= 2) {
             // AUTO mode on multi-car consist with inter-unit tie breaker (Car 3 <-> Car 4)
             for (int k = 0; k < slot.couplers.length; k++) {

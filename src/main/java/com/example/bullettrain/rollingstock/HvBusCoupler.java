@@ -35,7 +35,13 @@ public final class HvBusCoupler {
          * Forced tie closed ({@code /btdebug phase1a set_breaker close}): keeps tie breaker closed across
          * air sections to exercise the fallback conducting-bus-group 2-stage {@code SWITCHING_BREAK}.
          */
-        CLOSE;
+        CLOSE,
+        /**
+         * Inter-unit tie breaker forced OPEN ({@code /btdebug phase1a set_breaker tie_open}): isolates
+         * Unit 0 and Unit 1 across the Car 3-4 tie coupler while keeping each unit's internal HV bus closed
+         * so an un-pantographed / disconnected unit's M-cars lose power independently (Stage 3A §1.2, 3A-T1).
+         */
+        TIE_OPEN;
 
         @Nullable
         public static BreakerMode parse(@Nullable String raw) {
@@ -46,6 +52,7 @@ public final class HvBusCoupler {
                 case "auto" -> AUTO;
                 case "open" -> OPEN;
                 case "close", "closed" -> CLOSE;
+                case "tie_open", "split" -> TIE_OPEN;
                 default -> null;
             };
         }

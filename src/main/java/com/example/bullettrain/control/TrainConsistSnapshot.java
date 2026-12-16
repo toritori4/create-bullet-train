@@ -14,6 +14,7 @@ import com.lycoris.loconautics.trainphysics.station.ConsistNose;
 import com.lycoris.loconautics.trainphysics.wheels.GhostWheelBodies;
 import dev.ryanhcode.sable.api.sublevel.ServerSubLevelContainer;
 import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
+import dev.ryanhcode.sable.companion.math.BoundingBox3ic;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -369,15 +370,22 @@ public record TrainConsistSnapshot(
         double sumMx = 0.0;
         double sumMy = 0.0;
         double sumMz = 0.0;
+        BoundingBox3ic plotBb = sub.getPlot().getBoundingBox();
         BlockPos center = sub.getPlot().getCenterBlock();
 
         for (BlockEntity be : allBes) {
             if (be == null || be.isRemoved()) {
                 continue;
             }
+            BlockPos bp = be.getBlockPos();
+            // Strictly clip to this SubLevel's plot bounding box (neighboring Sable plots can share a chunk)
+            if (bp.getX() < plotBb.minX() || bp.getX() > plotBb.maxX()
+                    || bp.getY() < plotBb.minY() || bp.getY() > plotBb.maxY()
+                    || bp.getZ() < plotBb.minZ() || bp.getZ() > plotBb.maxZ()) {
+                continue;
+            }
             if (be instanceof TractionMotorBlockEntity) {
                 motors++;
-                BlockPos bp = be.getBlockPos();
                 sumMx += (bp.getX() + 0.5) - center.getX();
                 sumMy += (bp.getY() + 0.5) - center.getY();
                 sumMz += (bp.getZ() + 0.5) - center.getZ();

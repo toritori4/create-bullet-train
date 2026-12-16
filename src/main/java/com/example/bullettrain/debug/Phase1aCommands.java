@@ -80,14 +80,16 @@ public final class Phase1aCommands {
                                             );
                                             return 1;
                                         }))
-                                // /btdebug phase1a set_breaker <auto|open|close>
+                                // /btdebug phase1a set_breaker <auto|open|close|tie_open>
                                 .then(Commands.literal("set_breaker")
                                         .then(Commands.literal("auto")
                                                 .executes(ctx -> executeSetBreaker(ctx.getSource(), HvBusCoupler.BreakerMode.AUTO)))
                                         .then(Commands.literal("open")
                                                 .executes(ctx -> executeSetBreaker(ctx.getSource(), HvBusCoupler.BreakerMode.OPEN)))
                                         .then(Commands.literal("close")
-                                                .executes(ctx -> executeSetBreaker(ctx.getSource(), HvBusCoupler.BreakerMode.CLOSE))))
+                                                .executes(ctx -> executeSetBreaker(ctx.getSource(), HvBusCoupler.BreakerMode.CLOSE)))
+                                        .then(Commands.literal("tie_open")
+                                                .executes(ctx -> executeSetBreaker(ctx.getSource(), HvBusCoupler.BreakerMode.TIE_OPEN))))
                                 // /btdebug phase1a bench_load <target_bps|off>
                                 .then(Commands.literal("bench_load")
                                         .then(Commands.literal("off")

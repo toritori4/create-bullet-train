@@ -219,12 +219,19 @@ public final class Phase3aCommands {
                     continue;
                 }
                 net.minecraft.world.level.Level subLevelWorld = sub.getLevel();
-                // 1. Remove any existing physical TractionMotor / Pantograph blocks on this car
+                BoundingBox3ic plotBb = sub.getPlot().getBoundingBox();
+                // 1. Remove any existing physical TractionMotor / Pantograph blocks strictly inside this car's plot
                 for (TractionMotorBlockEntity motorBe : SubLevelBlocks.findAll(sub, TractionMotorBlockEntity.class)) {
-                    subLevelWorld.setBlock(motorBe.getBlockPos(), Blocks.AIR.defaultBlockState(), 3);
+                    BlockPos bp = motorBe.getBlockPos();
+                    if (isInsidePlot(bp, plotBb)) {
+                        subLevelWorld.setBlock(bp, Blocks.AIR.defaultBlockState(), 3);
+                    }
                 }
                 for (PantographBlockEntity pantoBe : SubLevelBlocks.findAll(sub, PantographBlockEntity.class)) {
-                    subLevelWorld.setBlock(pantoBe.getBlockPos(), Blocks.AIR.defaultBlockState(), 3);
+                    BlockPos bp = pantoBe.getBlockPos();
+                    if (isInsidePlot(bp, plotBb)) {
+                        subLevelWorld.setBlock(bp, Blocks.AIR.defaultBlockState(), 3);
+                    }
                 }
 
                 // 2. Place requested physical TractionMotor block(s)
@@ -303,6 +310,12 @@ public final class Phase3aCommands {
         return center.above(2);
     }
 
+    private static boolean isInsidePlot(BlockPos bp, BoundingBox3ic bb) {
+        return bp.getX() >= bb.minX() && bp.getX() <= bb.maxX()
+                && bp.getY() >= bb.minY() && bp.getY() <= bb.maxY()
+                && bp.getZ() >= bb.minZ() && bp.getZ() <= bb.maxZ();
+    }
+
     private static int countOccurrences(List<Integer> list, int value) {
         int c = 0;
         for (int v : list) {
@@ -329,6 +342,18 @@ public final class Phase3aCommands {
                     if (carCount >= 2) {
                         pantos.add(carCount - 1);
                     }
+                }
+            }
+            case "4m2t_1p" -> {
+                // 4 motors across both units (Cars 2,3,4,5) + single pantograph on Unit 0 (Car 2) for tie_open isolation test
+                if (carCount >= 6) {
+                    motors.addAll(List.of(1, 2, 3, 4));
+                    pantos.add(1);
+                } else {
+                    for (int i = 0; i < carCount; i++) {
+                        motors.add(i);
+                    }
+                    pantos.add(0);
                 }
             }
             case "2m4t" -> {
