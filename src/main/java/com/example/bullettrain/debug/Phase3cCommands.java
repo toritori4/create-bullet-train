@@ -27,6 +27,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.ResourceLocationArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
@@ -76,10 +77,10 @@ public final class Phase3cCommands {
                                 .then(Commands.literal("list_profiles")
                                         .executes(ctx -> listProfiles(ctx.getSource())))
                                 .then(Commands.literal("set_profile")
-                                        .then(Commands.argument("profile_id", StringArgumentType.string())
+                                        .then(Commands.argument("profile_id", ResourceLocationArgument.id())
                                                 .executes(ctx -> setProfile(
                                                         ctx.getSource(),
-                                                        StringArgumentType.getString(ctx, "profile_id")
+                                                        ResourceLocationArgument.getId(ctx, "profile_id").toString()
                                                 ))))
                                 .then(Commands.literal("clear_profile")
                                         .executes(ctx -> clearProfile(ctx.getSource())))
@@ -101,12 +102,12 @@ public final class Phase3cCommands {
                                 .then(Commands.literal("run_vvvf_cycle")
                                         .then(Commands.argument("test_id", StringArgumentType.word())
                                                 .then(Commands.argument("run_no", IntegerArgumentType.integer(1, 999))
-                                                        .then(Commands.argument("profile_id", StringArgumentType.string())
+                                                        .then(Commands.argument("profile_id", ResourceLocationArgument.id())
                                                                 .executes(ctx -> runVvvfCycle(
                                                                         ctx.getSource(),
                                                                         StringArgumentType.getString(ctx, "test_id"),
                                                                         IntegerArgumentType.getInteger(ctx, "run_no"),
-                                                                        StringArgumentType.getString(ctx, "profile_id")
+                                                                        ResourceLocationArgument.getId(ctx, "profile_id").toString()
                                                                 )))))))
         );
     }

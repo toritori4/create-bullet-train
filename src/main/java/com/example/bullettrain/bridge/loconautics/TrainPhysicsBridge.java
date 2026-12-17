@@ -2946,7 +2946,9 @@ public final class TrainPhysicsBridge implements CartStateStore {
         long obsTick = obs != null ? obs.obsTick() : (plan.applyTick() - 1L);
         int consistCars = p1a != null ? p1a.consistCars() : Math.max(1, members.size());
         int playersOnline = p2a != null ? p2a.playersOnline() : 0;
-        String propMode = p3a != null ? p3a.propulsionMode().wireName() : "ELECTRIFIED_EMU";
+        String propMode = p3a != null
+                ? p3a.propulsionMode().wireName()
+                : (plan.command() != null && plan.command().nonElectrifiedMode() ? "NON_ELECTRIFIED" : "ELECTRIFIED_EMU");
         int totalMotors = p3a != null ? p3a.totalTractionMotors() : 0;
         int totalPantos = p3a != null ? p3a.totalPantographs() : 0;
         boolean virtualEquip = p3a != null && p3a.virtualEquipmentActive();
