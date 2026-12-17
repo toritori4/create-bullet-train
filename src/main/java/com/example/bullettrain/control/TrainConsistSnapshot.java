@@ -720,7 +720,7 @@ public record TrainConsistSnapshot(
         } catch (Throwable ignored) {
         }
 
-        if (container != null && endA.car() != null) {
+        if (container != null && TrainPhysicsBridge.hasLiveCarriage(endA)) {
             Vector3d tan = SableTrainDriver.railTangent(endA.car());
             ServerSubLevel subA = TrainPhysicsBridge.resolveSubLevel(container, endA);
             ServerSubLevel subB = TrainPhysicsBridge.resolveSubLevel(container, endB);

@@ -1417,7 +1417,7 @@ public final class Phase0aOrchestrator {
                 continue;
             }
             Vector3d bodyVel = handle.getLinearVelocity(new Vector3d());
-            Vector3d railVel = car.train().car() != null
+            Vector3d railVel = TrainPhysicsBridge.hasLiveCarriage(car.train())
                     ? SableTrainDriver.railVelocityUnder(sub, car.train().car())
                     : new Vector3d();
             Vector3d relVel = bodyVel.sub(railVel);
@@ -1429,7 +1429,7 @@ public final class Phase0aOrchestrator {
             return weightedSum.div(massSum);
         }
         TrainConsistSnapshot.CarSnapshot lead = consist.leadCar();
-        if (lead.train().car() != null) {
+        if (TrainPhysicsBridge.hasLiveCarriage(lead.train())) {
             Vector3d tan = SableTrainDriver.railTangent(lead.train().car());
             if (tan != null && tan.lengthSquared() > 1.0e-9) {
                 return tan.normalize().mul(lead.train().speed() * 20.0);
@@ -1440,7 +1440,7 @@ public final class Phase0aOrchestrator {
 
     private static double observeConsistSpeedMagBps(TrainConsistSnapshot consist, Vector3d consistRelVelWorld) {
         TrainConsistSnapshot.CarSnapshot lead = consist.leadCar();
-        if (!lead.train().isDerailed() && !lead.train().isTrackless() && lead.train().car() != null) {
+        if (!lead.train().isDerailed() && TrainPhysicsBridge.hasLiveCarriage(lead.train())) {
             Vector3d tan = SableTrainDriver.railTangent(lead.train().car());
             if (tan != null && tan.lengthSquared() > 1.0e-9) {
                 return Math.abs(consistRelVelWorld.dot(tan.normalize()));

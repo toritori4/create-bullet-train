@@ -1338,12 +1338,12 @@ public final class TrainPhysicsBridge implements CartStateStore {
                     anyPowered = true;
                     leadTargetBps = lead.train().targetSpeed() * 20.0;
                 } else {
-                    Vector3d leadTan = lead.train().car() != null ? SableTrainDriver.railTangent(lead.train().car()) : null;
+                    Vector3d leadTan = hasLiveCarriage(lead.train()) ? SableTrainDriver.railTangent(lead.train().car()) : null;
                     for (CarPhysicsEntry entry : members) {
                         if (entry.train().isPowered()) {
                             anyPowered = true;
                             double carTarget = entry.train().targetSpeed() * 20.0;
-                            if (leadTan != null && leadTan.lengthSquared() > 1.0e-9 && entry.train().car() != null) {
+                            if (leadTan != null && leadTan.lengthSquared() > 1.0e-9 && hasLiveCarriage(entry.train())) {
                                 Vector3d carTan = SableTrainDriver.railTangent(entry.train().car());
                                 if (carTan != null && carTan.lengthSquared() > 1.0e-9 && carTan.dot(leadTan) < 0.0) {
                                     carTarget = -carTarget;
@@ -1593,7 +1593,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
                     continue;
                 }
                 Vector3d bodyVel = h.getLinearVelocity(new Vector3d());
-                Vector3d railVel = entry.train().car() != null
+                Vector3d railVel = hasLiveCarriage(entry.train())
                         ? SableTrainDriver.railVelocityUnder(entry.subLevel(), entry.train().car())
                         : new Vector3d();
                 Vector3d relVel = new Vector3d(bodyVel).sub(railVel);
@@ -2688,7 +2688,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 continue;
             }
             Vector3d currentVel = entry.handle().getLinearVelocity(new Vector3d());
-            Vector3d railVel = entry.train().car() != null
+            Vector3d railVel = hasLiveCarriage(entry.train())
                     ? SableTrainDriver.railVelocityUnder(entry.subLevel(), entry.train().car())
                     : new Vector3d();
             double currentAlong = new Vector3d(currentVel).sub(railVel).dot(carAxis);
@@ -2717,7 +2717,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
         if (obs != null && obs.travelDir() != null && obs.travelDir().lengthSquared() > 1.0e-9) {
             return new Vector3d(obs.travelDir()).normalize();
         }
-        if (lead.train().car() != null) {
+        if (hasLiveCarriage(lead.train())) {
             Vector3d tan = SableTrainDriver.railTangent(lead.train().car());
             if (tan != null && tan.lengthSquared() > 1.0e-9) {
                 int sign = obs != null ? obs.travelSign() : 1;
@@ -2733,7 +2733,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
             @Nullable Vector3d refTravelDir,
             Vector3d relVel
     ) {
-        if (!train.isDerailed() && !train.isTrackless() && train.car() != null) {
+        if (!train.isDerailed() && hasLiveCarriage(train)) {
             Vector3d tangent = SableTrainDriver.railTangent(train.car());
             if (tangent != null && tangent.lengthSquared() > 1.0e-9) {
                 tangent.normalize();
@@ -2757,7 +2757,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
             @Nullable Vector3d dir,
             @Nullable ObservationContext obs
     ) {
-        if (dir != null && dir.lengthSquared() > 1.0e-9 && train.car() != null) {
+        if (dir != null && dir.lengthSquared() > 1.0e-9 && hasLiveCarriage(train)) {
             Vector3d rawTan = SableTrainDriver.railTangent(train.car());
             if (rawTan != null && rawTan.lengthSquared() > 1.0e-9) {
                 return rawTan.dot(dir) >= 0.0 ? 1.0 : -1.0;
@@ -2874,9 +2874,13 @@ public final class TrainPhysicsBridge implements CartStateStore {
         return null;
     }
 
+    public static boolean hasLiveCarriage(@Nullable SableTrain train) {
+        return train != null && !train.isTrackless() && train.car() != null && train.car().carriage() != null;
+    }
+
     @Nullable
     private static Vector3d resolveBrakingAxis(SableTrain train, Vector3d relVel) {
-        if (!train.isDerailed() && !train.isTrackless() && train.car() != null) {
+        if (!train.isDerailed() && hasLiveCarriage(train)) {
             Vector3d tangent = SableTrainDriver.railTangent(train.car());
             if (tangent != null && tangent.lengthSquared() > 1.0e-9) {
                 return tangent.normalize();

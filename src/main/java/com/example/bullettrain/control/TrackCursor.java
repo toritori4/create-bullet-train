@@ -192,13 +192,17 @@ public final class TrackCursor {
         if (!consist.isMultiCar()) {
             TrainConsistSnapshot.CarSnapshot single = consist.leadCar();
             double signedSpeed = 0.0;
-            if (single.train().car() != null) {
+            if (!single.train().isTrackless()
+                    && single.train().car() != null
+                    && single.train().car().carriage() != null) {
                 Vector3d tan = SableTrainDriver.railTangent(single.train().car());
                 if (tan != null && tan.lengthSquared() > 1.0e-9) {
                     signedSpeed = consistRelVelWorld.dot(tan.normalize());
                 } else {
                     signedSpeed = consistRelVelWorld.length();
                 }
+            } else {
+                signedSpeed = consistRelVelWorld.length();
             }
             update(single.train(), single.subLevel(), signedSpeed, rawLeadDriverTargetBps, allowStandstillDirectionSwitch);
             this.trackedLeadTrainId = single.trainId();
