@@ -1,8 +1,8 @@
 package com.example.bullettrain.client.visual;
 
 import com.example.bullettrain.network.ClientCarriageVisualCache;
+import com.example.bullettrain.rollingstock.BogeyPantographBlockEntity;
 import com.example.bullettrain.rollingstock.PantographBlockEntity;
-import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import dev.engine_room.flywheel.api.instance.Instance;
 import dev.engine_room.flywheel.api.visual.DynamicVisual;
 import dev.engine_room.flywheel.api.visualization.VisualizationContext;
@@ -17,15 +17,17 @@ import dev.ryanhcode.sable.sublevel.plot.LevelPlot;
 import java.util.function.Consumer;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import org.joml.Quaterniond;
 import org.joml.Quaternionf;
 
 /**
- * Flywheel {@link SimpleDynamicVisual} for {@link BogeyPantographBlockEntity} (Spec v1.2 §4.3, Probe Report §3.2).
+ * Flywheel {@link SimpleDynamicVisual} for {@link PantographBlockEntity} / {@link BogeyPantographBlockEntity}
+ * (Spec v1.2 §4.3; Phase 3 Stage 3D-1 single-arm pantograph overhaul).
  *
- * <p>Applies the exact inverse of the parent {@link ClientSubLevel}'s visual cant+tilt roll so the pantograph
- * collector pan stays strictly horizontal and centered over the catenary wire even while the carbody tilts.
+ * <p>Uses custom Create/CEE-aligned {@link ModPartialModels} for the single-arm pantograph assembly and applies
+ * the exact inverse of the parent {@link ClientSubLevel}'s visual cant+tilt roll so the collector pan stays
+ * strictly horizontal and centered over the catenary wire even while the carbody tilts.
  */
 public final class BogeyPantographVisual<T extends PantographBlockEntity> extends AbstractBlockEntityVisual<T>
         implements SimpleDynamicVisual {
@@ -37,17 +39,21 @@ public final class BogeyPantographVisual<T extends PantographBlockEntity> extend
 
     public BogeyPantographVisual(VisualizationContext ctx, T blockEntity, float partialTick) {
         super(ctx, blockEntity, partialTick);
+        boolean isBogeyDirect = blockEntity instanceof BogeyPantographBlockEntity;
         this.baseFrame = instancerProvider()
-                .instancer(InstanceTypes.TRANSFORMED, Models.block(Blocks.IRON_TRAPDOOR.defaultBlockState()))
+                .instancer(
+                        InstanceTypes.TRANSFORMED,
+                        Models.partial(isBogeyDirect ? ModPartialModels.BOGEY_PANTOGRAPH_BASE : ModPartialModels.PANTOGRAPH_BASE)
+                )
                 .createInstance();
         this.lowerArm = instancerProvider()
-                .instancer(InstanceTypes.TRANSFORMED, Models.block(Blocks.LIGHTNING_ROD.defaultBlockState()))
+                .instancer(InstanceTypes.TRANSFORMED, Models.partial(ModPartialModels.PANTOGRAPH_LOWER_ARM))
                 .createInstance();
         this.upperArm = instancerProvider()
-                .instancer(InstanceTypes.TRANSFORMED, Models.block(Blocks.LIGHTNING_ROD.defaultBlockState()))
+                .instancer(InstanceTypes.TRANSFORMED, Models.partial(ModPartialModels.PANTOGRAPH_UPPER_ARM))
                 .createInstance();
         this.collectorPan = instancerProvider()
-                .instancer(InstanceTypes.TRANSFORMED, Models.block(Blocks.HEAVY_WEIGHTED_PRESSURE_PLATE.defaultBlockState()))
+                .instancer(InstanceTypes.TRANSFORMED, Models.partial(ModPartialModels.PANTOGRAPH_COLLECTOR))
                 .createInstance();
         updateInstances(partialTick);
     }
@@ -82,7 +88,7 @@ public final class BogeyPantographVisual<T extends PantographBlockEntity> extend
             ClientVisualRollTracker.AppliedRoll applied = ClientVisualRollTracker.get(clientSub.getUniqueId());
             if (applied != null && Math.abs(applied.totalRollRad) > 1.0e-5f) {
                 // Local counter-rotation: q_counter = q_base^-1 * q_roll^-1 * q_base
-                // Guarantees q_render * q_counter = (q_roll * q_base) * (q_base^-1 * q_roll^-1 * q_base) = q_base (horizontal!)
+                // Guarantees q_render * q_counter = q_base (strictly horizontal!)
                 Quaterniond qBaseInv = new Quaterniond(applied.baseOrientation).conjugate();
                 Quaterniond qRollInv = new Quaterniond(applied.worldRoll).conjugate();
                 Quaterniond qCounter = new Quaterniond(qBaseInv).mul(qRollInv).mul(applied.baseOrientation);
@@ -105,50 +111,62 @@ public final class BogeyPantographVisual<T extends PantographBlockEntity> extend
                 ? blockState.getValue(HorizontalDirectionalBlock.FACING)
                 : Direction.NORTH;
         float yawRad = (float) Math.toRadians(-facing.toYRot());
-        float panHeight = raised ? 1.45f : 0.35f;
 
         float bx = getVisualPosition().getX();
         float by = getVisualPosition().getY();
         float bz = getVisualPosition().getZ();
 
-        // Roof insulator base rotates with carbody roof
+        // 1. Insulator mounting base rotates with carbody roof
         baseFrame.setIdentityTransform()
                 .translate(bx, by, bz)
                 .center()
                 .rotateY(yawRad)
-                .scale(0.85f, 0.25f, 0.85f)
                 .uncenter()
                 .setChanged();
 
-        // Lower & upper articulated arms + collector pan counter-rotate to stay strictly horizontal & centered
+        // Single-arm articulated kinematics (in local block space where center = (0.5, 0.5, 0.5)):
+        //   Raised:  base pivot (0, -0.10, +0.22) -> elbow (0, +0.49, -0.18) -> collector (0, +1.05, +0.02)
+        //   Lowered: folded neatly above insulator frame at collector y = +0.16 (0.66 blocks above roof)
+        float lowerMidY = raised ? 0.20f : 0.02f;
+        float lowerMidZ = raised ? 0.02f : 0.00f;
+        float lowerPitch = raised ? -0.58f : -1.32f;
+
+        float upperMidY = raised ? 0.76f : 0.10f;
+        float upperMidZ = raised ? -0.08f : -0.04f;
+        float upperPitch = raised ? 0.42f : 1.32f;
+
+        float collectorY = raised ? 1.05f : 0.18f;
+        float collectorZ = raised ? 0.02f : 0.00f;
+
+        // 2. Lower single-arm strut (counter-rolled)
         lowerArm.setIdentityTransform()
                 .translate(bx + lateralCenterFixX * 0.4f, by + liftCompY * 0.4f, bz + lateralCenterFixZ * 0.4f)
                 .center()
                 .rotate(counterRoll)
                 .rotateY(yawRad)
-                .translate(0.0f, panHeight * 0.28f - 0.35f, -0.15f)
-                .rotateX(raised ? 0.55f : 1.25f)
-                .scale(0.35f, raised ? 0.85f : 0.45f, 0.35f)
+                .translate(0.0f, lowerMidY, lowerMidZ)
+                .rotateX(lowerPitch)
                 .uncenter()
                 .setChanged();
 
+        // 3. Upper twin-tube arm (counter-rolled)
         upperArm.setIdentityTransform()
                 .translate(bx + lateralCenterFixX * 0.75f, by + liftCompY * 0.75f, bz + lateralCenterFixZ * 0.75f)
                 .center()
                 .rotate(counterRoll)
                 .rotateY(yawRad)
-                .translate(0.0f, panHeight * 0.68f - 0.25f, 0.12f)
-                .rotateX(raised ? -0.55f : -1.25f)
-                .scale(0.32f, raised ? 0.85f : 0.45f, 0.32f)
+                .translate(0.0f, upperMidY, upperMidZ)
+                .rotateX(upperPitch)
                 .uncenter()
                 .setChanged();
 
+        // 4. Wide twin-strip graphite+copper collector head with swept horns (strictly horizontal!)
         collectorPan.setIdentityTransform()
-                .translate(bx + lateralCenterFixX, by + panHeight + liftCompY, bz + lateralCenterFixZ)
+                .translate(bx + lateralCenterFixX, by + liftCompY, bz + lateralCenterFixZ)
                 .center()
                 .rotate(counterRoll)
                 .rotateY(yawRad)
-                .scale(1.65f, 0.22f, 0.42f)
+                .translate(0.0f, collectorY, collectorZ)
                 .uncenter()
                 .setChanged();
     }

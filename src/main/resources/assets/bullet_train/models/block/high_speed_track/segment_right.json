@@ -1,0 +1,9 @@
+{
+  "parent": "create:block/track/segment_right",
+  "textures": {
+    "0": "bullet_train:block/high_speed_track",
+    "1": "bullet_train:block/high_speed_track_mip",
+    "2": "bullet_train:block/high_speed_track_crossing",
+    "particle": "bullet_train:block/concrete_slab"
+  }
+}

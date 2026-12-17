@@ -9,6 +9,7 @@ import com.example.bullettrain.client.visual.BogeyPantographRenderer;
 import com.example.bullettrain.client.visual.BogeyPantographVisual;
 import com.example.bullettrain.client.visual.HighSpeedTrackRenderer;
 import com.example.bullettrain.client.visual.HighSpeedTrackVisual;
+import com.example.bullettrain.client.visual.ModPartialModels;
 import com.example.bullettrain.item.CatenaryStringerUiHook;
 import com.example.bullettrain.registry.ModBlockEntities;
 import com.example.bullettrain.track.ClientTrackUiHook;
@@ -36,6 +37,7 @@ import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 public class CreateBulletTrainClient {
 
     public CreateBulletTrainClient(IEventBus modEventBus, ModContainer container) {
+        ModPartialModels.init();
         container.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
         modEventBus.addListener(this::onClientSetup);
         modEventBus.addListener(this::onRegisterRenderers);

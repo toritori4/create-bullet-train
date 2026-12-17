@@ -1,0 +1,8 @@
+{
+  "parent": "create:block/track/z_ortho",
+  "textures": {
+    "1": "bullet_train:block/high_speed_track",
+    "2": "bullet_train:block/high_speed_track_mip",
+    "particle": "bullet_train:block/concrete_slab"
+  }
+}

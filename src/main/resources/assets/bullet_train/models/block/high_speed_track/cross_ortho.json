@@ -1,0 +1,9 @@
+{
+  "parent": "create:block/track/cross_ortho",
+  "textures": {
+    "1": "bullet_train:block/high_speed_track",
+    "2": "bullet_train:block/high_speed_track_mip",
+    "3": "bullet_train:block/high_speed_track_crossing",
+    "particle": "bullet_train:block/concrete_slab"
+  }
+}

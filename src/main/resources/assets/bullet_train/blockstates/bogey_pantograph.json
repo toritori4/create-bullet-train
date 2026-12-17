@@ -1,8 +1,19 @@
 {
   "variants": {
-    "facing=north": { "model": "minecraft:block/iron_trapdoor_bottom" },
-    "facing=south": { "model": "minecraft:block/iron_trapdoor_bottom", "y": 180 },
-    "facing=west":  { "model": "minecraft:block/iron_trapdoor_bottom", "y": 270 },
-    "facing=east":  { "model": "minecraft:block/iron_trapdoor_bottom", "y": 90 }
+    "facing=north": {
+      "model": "bullet_train:block/bogey_pantograph"
+    },
+    "facing=south": {
+      "model": "bullet_train:block/bogey_pantograph",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "bullet_train:block/bogey_pantograph",
+      "y": 270
+    },
+    "facing=east": {
+      "model": "bullet_train:block/bogey_pantograph",
+      "y": 90
+    }
   }
 }

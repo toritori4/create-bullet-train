@@ -1,0 +1,9 @@
+{
+  "parent": "create:block/track/teleport",
+  "textures": {
+    "1": "create:block/portal_track",
+    "2": "create:block/portal_track_mip",
+    "3": "bullet_train:block/high_speed_track",
+    "particle": "bullet_train:block/concrete_slab"
+  }
+}

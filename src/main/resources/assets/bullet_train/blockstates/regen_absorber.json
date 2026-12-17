@@ -1,7 +1,7 @@
 {
   "variants": {
     "": {
-      "model": "minecraft:block/copper_bulb"
+      "model": "bullet_train:block/regen_absorber"
     }
   }
 }

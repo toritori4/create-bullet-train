@@ -1,5 +1,7 @@
 {
   "variants": {
-    "": { "model": "minecraft:block/observer" }
+    "": {
+      "model": "bullet_train:block/train_computer"
+    }
   }
 }

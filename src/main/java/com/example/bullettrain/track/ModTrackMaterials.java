@@ -1,6 +1,7 @@
 package com.example.bullettrain.track;
 
 import com.example.bullettrain.CreateBulletTrain;
+import com.example.bullettrain.client.visual.ModPartialModels;
 import com.example.bullettrain.registry.ModBlocks;
 import com.simibubi.create.content.trains.graph.TrackEdge;
 import com.simibubi.create.content.trains.track.TrackMaterial;
@@ -20,10 +21,14 @@ public final class ModTrackMaterials {
     public static final TrackMaterial HIGH_SPEED_SLAB = TrackMaterialFactory.make(HIGH_SPEED_SLAB_ID)
             .lang("High-Speed Slab")
             .block(() -> ModBlocks.HIGH_SPEED_TRACK::get)
-            .particle(ResourceLocation.withDefaultNamespace("block/smooth_stone"))
+            .particle(ResourceLocation.fromNamespaceAndPath(CreateBulletTrain.MODID, "block/concrete_slab"))
             .sleeper(Blocks.SMOOTH_STONE_SLAB)
             .trackType(TrackMaterial.TrackType.STANDARD)
-            .defaultModels()
+            .customModels(
+                    () -> () -> ModPartialModels.HIGH_SPEED_TRACK_TIE,
+                    () -> () -> ModPartialModels.HIGH_SPEED_TRACK_SEGMENT_LEFT,
+                    () -> () -> ModPartialModels.HIGH_SPEED_TRACK_SEGMENT_RIGHT
+            )
             .noRecipeGen()
             .build();
 

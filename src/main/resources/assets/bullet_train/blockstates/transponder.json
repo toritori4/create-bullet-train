@@ -1,5 +1,7 @@
 {
   "variants": {
-    "": { "model": "minecraft:block/gold_block" }
+    "": {
+      "model": "bullet_train:block/transponder"
+    }
   }
 }
