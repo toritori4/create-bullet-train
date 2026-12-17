@@ -4,6 +4,7 @@ import com.example.bullettrain.CreateBulletTrain;
 import com.example.bullettrain.config.Phase0bConfig;
 import com.example.bullettrain.config.Phase1Config;
 import com.example.bullettrain.config.Phase2Config;
+import com.example.bullettrain.config.Phase3Config;
 import com.example.bullettrain.control.TrainConsistSnapshot;
 import com.example.bullettrain.rollingstock.HvBusCoupler;
 import com.example.bullettrain.track.ModTrackMaterials;
@@ -28,6 +29,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -150,6 +152,8 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
         long breakRequestedGen = -1L;
         volatile long verifiedBreakGen = -1L;
         int connectingTicks;
+        boolean spatialWireDetected;
+        double spatialWireWorldY = Double.NaN;
 
         PantoSlot(int canonicalCarIdx, UUID carTrainId) {
             this.canonicalCarIdx = canonicalCarIdx;
@@ -190,6 +194,13 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
         int delayRemainingTicks;
         boolean emitDelayedStaleOnce;
 
+        // Consist-wide pantograph fold / non-electrified auto-lower state (Stage 3D-1)
+        ConsistPantoCommand pantoCommand = ConsistPantoCommand.AUTO_RAISE;
+        int pantoNoWireTicks;
+        boolean pantoAutoLowered;
+        float pantoExtension = 1.0f;
+        boolean anySpatialWireDetected;
+
         // Active HEAD->TAIL injection metadata (main thread only)
         @Nullable
         ActiveInjection activeInjection;
@@ -209,7 +220,12 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
     private final Map<UUID, TrainCircuitSlot> slots = new ConcurrentHashMap<>();
     private final AtomicInteger nextNodeId = new AtomicInteger(10_000);
 
+    private static final float PANTO_EXT_STEP_PER_TICK = 1.0f / 24.0f;
+    private static final float PANTO_ELECTRICAL_CONTACT_THRESHOLD = 0.85f;
+
     private volatile CatenaryTapStrategy tapStrategy = CatenaryTapStrategy.create(CatenaryTapStrategy.Mode.SPAN_CUT);
+    @Nullable
+    private volatile Boolean autoLowerRuntimeOverride;
     private boolean registered;
     private boolean configStrategySynced;
 
@@ -262,6 +278,81 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
     public HvBusCoupler.BreakerMode getBreakerMode(UUID consistId) {
         TrainCircuitSlot slot = slots.get(consistId);
         return slot == null ? HvBusCoupler.BreakerMode.AUTO : slot.breakerMode;
+    }
+
+    @Override
+    public void setConsistPantoCommand(UUID consistId, ConsistPantoCommand command) {
+        if (consistId == null || command == null) {
+            return;
+        }
+        TrainCircuitSlot slot = getOrCreateSlot(consistId);
+        if (slot.pantoCommand != command) {
+            slot.pantoCommand = command;
+            if (command == ConsistPantoCommand.AUTO_RAISE) {
+                slot.pantoNoWireTicks = 0;
+                slot.pantoAutoLowered = false;
+            }
+        }
+    }
+
+    @Override
+    public ConsistPantoCommand toggleConsistPantoCommand(UUID consistId) {
+        TrainCircuitSlot slot = getOrCreateSlot(consistId);
+        ConsistPantoCommand next = slot.pantoCommand == ConsistPantoCommand.AUTO_RAISE
+                ? ConsistPantoCommand.FORCE_LOWER
+                : ConsistPantoCommand.AUTO_RAISE;
+        setConsistPantoCommand(consistId, next);
+        return next;
+    }
+
+    @Override
+    public ConsistPantoCommand getConsistPantoCommand(UUID consistId) {
+        TrainCircuitSlot slot = slots.get(consistId);
+        return slot == null ? ConsistPantoCommand.AUTO_RAISE : slot.pantoCommand;
+    }
+
+    @Override
+    public void setAutoLowerOverride(@Nullable Boolean enabled) {
+        this.autoLowerRuntimeOverride = enabled;
+    }
+
+    @Override
+    public boolean isAutoLowerEffective() {
+        Boolean ov = this.autoLowerRuntimeOverride;
+        return ov != null ? ov : Phase3Config.autoLowerPantographNonElectrified();
+    }
+
+    @Override
+    public String formatPantoStatus(UUID consistId) {
+        TrainCircuitSlot slot = slots.get(consistId);
+        if (slot == null) {
+            return "untracked";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(
+                Locale.ROOT,
+                "cmd=%s ext=%.2f autoLowered=%s noWire=%dt/%dt spatialWire=%s autoLowerCfg=%s",
+                slot.pantoCommand.name(),
+                slot.pantoExtension,
+                slot.pantoAutoLowered,
+                slot.pantoNoWireTicks,
+                Phase3Config.autoLowerNoWireDelayTicks(),
+                slot.anySpatialWireDetected,
+                isAutoLowerEffective()
+        ));
+        for (int i = 0; i < slot.pantoSlots.size(); i++) {
+            PantoSlot p = slot.pantoSlots.get(i);
+            sb.append(String.format(
+                    Locale.ROOT,
+                    " P%d(car=%d,%s,wire=%s,wireY=%s)",
+                    i + 1,
+                    p.canonicalCarIdx + 1,
+                    p.state.name(),
+                    p.spatialWireDetected,
+                    Double.isFinite(p.spatialWireWorldY) ? String.format(Locale.ROOT, "%.2f", p.spatialWireWorldY) : "none"
+            ));
+        }
+        return sb.toString();
     }
 
     @Override
@@ -379,13 +470,23 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
         }
 
         int pantoCount = slot.pantoSlots.size();
+        int carCount = consist.carCount();
+        SweepPantographSensor.ContactSample[] samples = new SweepPantographSensor.ContactSample[pantoCount];
+        boolean[] spatialContact = new boolean[pantoCount];
         boolean[] rawContact = new boolean[pantoCount];
         String[] rawFeeder = new String[pantoCount];
         InWorldNodeConnection[] rawSpan = new InWorldNodeConnection[pantoCount];
         float[] rawT = new float[pantoCount];
         SweepPantographSensor.ContactSample firstSample = null;
+        boolean anySpatialWire = false;
+
+        List<Float> carSpatialWireWorldY = new ArrayList<>(carCount);
+        for (int c = 0; c < carCount; c++) {
+            carSpatialWireWorldY.add(Float.NaN);
+        }
 
         List<TrainConsistSnapshot.CarSnapshot> canonicalCars = consist.canonicalCars();
+        // 1. Spatial catenary sensing ALWAYS runs (even when lowered) for auto-raise & height tracking
         for (int i = 0; i < pantoCount; i++) {
             PantoSlot p = slot.pantoSlots.get(i);
             TrainConsistSnapshot.CarSnapshot car = canonicalCars.get(p.canonicalCarIdx);
@@ -400,14 +501,67 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                     preferredFeeder,
                     car.railed()
             );
+            samples[i] = sample;
             if (i == 0) {
                 firstSample = sample;
             }
-            boolean contact = car.railed() && !forceDisconnect && sample.hasContact() && sample.span() != null;
+            boolean hasWire = car.railed() && sample.hasContact() && sample.span() != null;
+            spatialContact[i] = hasWire;
+            p.spatialWireDetected = hasWire;
+            p.spatialWireWorldY = hasWire ? sample.wireWorldY() : Double.NaN;
+            if (hasWire) {
+                anySpatialWire = true;
+                if (Double.isFinite(sample.wireWorldY())
+                        && p.canonicalCarIdx >= 0
+                        && p.canonicalCarIdx < carCount) {
+                    carSpatialWireWorldY.set(p.canonicalCarIdx, (float) sample.wireWorldY());
+                }
+            }
+        }
+
+        // 2. Non-electrified auto-lower & immediate auto-raise hysteresis + smooth 1.2s extension
+        boolean autoLowerEnabled = isAutoLowerEffective();
+        int noWireDelayTicks = Phase3Config.autoLowerNoWireDelayTicks();
+        slot.anySpatialWireDetected = anySpatialWire;
+        if (!autoLowerEnabled) {
+            slot.pantoNoWireTicks = 0;
+            slot.pantoAutoLowered = false;
+        } else if (slot.pantoCommand == ConsistPantoCommand.AUTO_RAISE) {
+            if (anySpatialWire) {
+                slot.pantoNoWireTicks = 0;
+                slot.pantoAutoLowered = false;
+            } else {
+                slot.pantoNoWireTicks++;
+                if (slot.pantoNoWireTicks >= noWireDelayTicks) {
+                    slot.pantoAutoLowered = true;
+                }
+            }
+        } else {
+            if (anySpatialWire) {
+                slot.pantoNoWireTicks = 0;
+            }
+            slot.pantoAutoLowered = false;
+        }
+
+        boolean consistShouldRaise = (slot.pantoCommand == ConsistPantoCommand.AUTO_RAISE) && !slot.pantoAutoLowered;
+        if (consistShouldRaise) {
+            slot.pantoExtension = Math.min(1.0f, slot.pantoExtension + PANTO_EXT_STEP_PER_TICK);
+        } else {
+            slot.pantoExtension = Math.max(0.0f, slot.pantoExtension - PANTO_EXT_STEP_PER_TICK);
+        }
+
+        // 3. Electrical collection eligibility gate (preserves 2-stage BBM & bridging assertions untouched)
+        for (int i = 0; i < pantoCount; i++) {
+            PantoSlot p = slot.pantoSlots.get(i);
+            TrainConsistSnapshot.CarSnapshot car = canonicalCars.get(p.canonicalCarIdx);
+            boolean electricallyEligible = consistShouldRaise
+                    && car.hasManualRaisedPantograph()
+                    && slot.pantoExtension >= PANTO_ELECTRICAL_CONTACT_THRESHOLD;
+            boolean contact = electricallyEligible && spatialContact[i] && !forceDisconnect;
             rawContact[i] = contact;
-            rawFeeder[i] = contact ? sample.feederId() : FeederTopologyIndex.FEEDER_NONE;
-            rawSpan[i] = contact ? sample.span() : null;
-            rawT[i] = contact ? sample.spanParamT() : 0.5f;
+            rawFeeder[i] = contact ? samples[i].feederId() : FeederTopologyIndex.FEEDER_NONE;
+            rawSpan[i] = contact ? samples[i].span() : null;
+            rawT[i] = contact ? samples[i].spanParamT() : 0.5f;
         }
 
         int tieIdx = slot.busTieCouplerIndex;
@@ -630,7 +784,6 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
         }
 
         // Compute per-car conducting HV bus connectivity and active connected motor count (Stage 3A §1.2)
-        int carCount = consist.carCount();
         boolean[] currentCouplerClosed = new boolean[slot.couplers.length];
         for (int k = 0; k < slot.couplers.length; k++) {
             currentCouplerClosed[k] = slot.couplers[k].isHvBreakerClosed();
@@ -696,7 +849,13 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                 wasEnergizedRecently,
                 primaryStep15,
                 Collections.unmodifiableList(carUnitConnected),
-                activeConnectedMotors
+                activeConnectedMotors,
+                slot.pantoCommand,
+                slot.pantoAutoLowered,
+                slot.pantoNoWireTicks,
+                slot.pantoExtension,
+                anySpatialWire,
+                Collections.unmodifiableList(carSpatialWireWorldY)
         );
     }
 
@@ -1977,5 +2136,6 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
         feederIndices.clear();
         lastProcessedResultsByDim.clear();
         lastCeeSolveMsByDim.clear();
+        autoLowerRuntimeOverride = null;
     }
 }

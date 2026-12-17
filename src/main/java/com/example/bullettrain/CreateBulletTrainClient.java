@@ -2,6 +2,8 @@ package com.example.bullettrain;
 
 import com.example.bullettrain.client.CatenaryStringerPreviewRenderer;
 import com.example.bullettrain.client.ClientTrackInteractionHandler;
+import com.example.bullettrain.client.PantographKeyHandler;
+import com.example.bullettrain.client.SeatedCameraRollHandler;
 import com.example.bullettrain.client.gui.CatenaryStringerConfigScreen;
 import com.example.bullettrain.client.sound.ClientVvvfSoundManager;
 import com.example.bullettrain.client.sound.VvvfSoundProfile;
@@ -11,6 +13,7 @@ import com.example.bullettrain.client.visual.HighSpeedTrackRenderer;
 import com.example.bullettrain.client.visual.HighSpeedTrackVisual;
 import com.example.bullettrain.client.visual.ModPartialModels;
 import com.example.bullettrain.client.visual.TransponderRenderer;
+import com.example.bullettrain.config.BulletTrainClientConfig;
 import com.example.bullettrain.item.CatenaryStringerUiHook;
 import com.example.bullettrain.registry.ModBlockEntities;
 import com.example.bullettrain.track.ClientTrackUiHook;
@@ -21,6 +24,7 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
+import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
@@ -38,11 +42,13 @@ import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 public class CreateBulletTrainClient {
 
     public CreateBulletTrainClient(IEventBus modEventBus, ModContainer container) {
+        container.registerConfig(ModConfig.Type.CLIENT, BulletTrainClientConfig.SPEC, "bullet_train-client.toml");
         ModPartialModels.init();
         container.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
         modEventBus.addListener(this::onClientSetup);
         modEventBus.addListener(this::onRegisterRenderers);
         modEventBus.addListener(this::onRegisterReloadListeners);
+        modEventBus.addListener(PantographKeyHandler::onRegisterKeyMappings);
     }
 
     private void onClientSetup(FMLClientSetupEvent event) {
@@ -67,7 +73,9 @@ public class CreateBulletTrainClient {
             ClientTrackInteractionHandler.register();
             CatenaryStringerPreviewRenderer.register();
             ClientVvvfSoundManager.register();
-            CreateBulletTrain.LOGGER.info("[Phase3B] Registered Flywheel visuals, CantConfigScreen, CatenaryStringerPreviewRenderer, and 4-layer VVVF client sound manager");
+            SeatedCameraRollHandler.register();
+            PantographKeyHandler.register();
+            CreateBulletTrain.LOGGER.info("[Phase3D] Registered Flywheel visuals, CantConfigScreen, CatenaryStringerPreviewRenderer, VVVF audio, SeatedCameraRollHandler, and PantographKeyHandler");
         });
     }
 

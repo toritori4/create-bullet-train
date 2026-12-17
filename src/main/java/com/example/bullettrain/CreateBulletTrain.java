@@ -14,6 +14,7 @@ import com.example.bullettrain.debug.Phase2aCommands;
 import com.example.bullettrain.debug.Phase2bCommands;
 import com.example.bullettrain.catenary.CatenaryStringerManager;
 import com.example.bullettrain.datapack.RollingStockProfileManager;
+import com.example.bullettrain.debug.PantographCommands;
 import com.example.bullettrain.debug.Phase3aCommands;
 import com.example.bullettrain.debug.Phase3bCommands;
 import com.example.bullettrain.debug.Phase3cCommands;
@@ -61,6 +62,7 @@ public class CreateBulletTrain {
     private final Phase3bCommands phase3bCommands;
     private final Phase3cCommands phase3cCommands;
     private final ShowcaseCommands showcaseCommands;
+    private final PantographCommands pantographCommands;
 
     public CreateBulletTrain(IEventBus modEventBus, ModContainer modContainer) {
         modContainer.registerConfig(ModConfig.Type.COMMON, Phase0aConfig.SPEC, "bullet_train-phase0a.toml");
@@ -88,7 +90,9 @@ public class CreateBulletTrain {
         this.phase3bCommands = new Phase3bCommands(this.phase0aOrchestrator);
         this.phase3cCommands = new Phase3cCommands(this.phase0aOrchestrator);
         this.showcaseCommands = new ShowcaseCommands(this.phase0aOrchestrator);
+        this.pantographCommands = new PantographCommands(this.phase0aOrchestrator);
 
+        ModNetworking.setTogglePantographHandler(this.phase0aOrchestrator::handlePlayerTogglePantograph);
         modEventBus.addListener(this::onCommonSetup);
         modEventBus.addListener(ModNetworking::onRegisterPayloadHandlers);
 
@@ -103,6 +107,7 @@ public class CreateBulletTrain {
         NeoForge.EVENT_BUS.addListener(this.phase3bCommands::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(this.phase3cCommands::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(this.showcaseCommands::onRegisterCommands);
+        NeoForge.EVENT_BUS.addListener(this.pantographCommands::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(RollingStockProfileManager::onAddReloadListeners);
         NeoForge.EVENT_BUS.addListener(RollingStockProfileManager::onDatapackSync);
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent e) -> CatenaryStringerManager.clearPlayer(e.getEntity().getUUID()));

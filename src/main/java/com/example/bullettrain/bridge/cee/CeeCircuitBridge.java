@@ -31,6 +31,11 @@ public interface CeeCircuitBridge {
         ENERGIZED
     }
 
+    enum ConsistPantoCommand {
+        AUTO_RAISE,
+        FORCE_LOWER
+    }
+
     /**
      * Result of Step 1.5 (pantograph sweep sensing, immediate invalidation, and 2-stage BBM transition).
      */
@@ -96,7 +101,13 @@ public interface CeeCircuitBridge {
             boolean wasEnergizedRecently,
             Step15Observation primaryStep15,
             List<Boolean> carUnitConnected,
-            int activeConnectedMotors
+            int activeConnectedMotors,
+            ConsistPantoCommand pantoCommand,
+            boolean pantoAutoLowered,
+            int pantoNoWireTicks,
+            float pantoExtension,
+            boolean anySpatialWireDetected,
+            List<Float> carSpatialWireWorldY
     ) {
         public ConsistStep15Observation(
                 long circuitGen,
@@ -134,7 +145,13 @@ public interface CeeCircuitBridge {
                     wasEnergizedRecently,
                     primaryStep15,
                     List.of(),
-                    0
+                    0,
+                    ConsistPantoCommand.AUTO_RAISE,
+                    false,
+                    0,
+                    anyPantoConnected ? 1.0f : 0.0f,
+                    anyPantoConnected,
+                    List.of()
             );
         }
 
@@ -144,6 +161,21 @@ public interface CeeCircuitBridge {
 
         public PantoSnapshot panto2() {
             return pantographs.size() < 2 ? PantoSnapshot.ABSENT : pantographs.get(1);
+        }
+
+        public float spatialWireWorldYForCar(int canonicalCarIndex) {
+            if (canonicalCarIndex >= 0 && canonicalCarIndex < carSpatialWireWorldY.size()) {
+                Float y = carSpatialWireWorldY.get(canonicalCarIndex);
+                if (y != null && Float.isFinite(y)) {
+                    return y;
+                }
+            }
+            for (Float y : carSpatialWireWorldY) {
+                if (y != null && Float.isFinite(y)) {
+                    return y;
+                }
+            }
+            return Float.NaN;
         }
     }
 
@@ -454,6 +486,18 @@ public interface CeeCircuitBridge {
     void setBreakerMode(UUID consistId, HvBusCoupler.BreakerMode mode);
 
     HvBusCoupler.BreakerMode getBreakerMode(UUID consistId);
+
+    void setConsistPantoCommand(UUID consistId, ConsistPantoCommand command);
+
+    ConsistPantoCommand toggleConsistPantoCommand(UUID consistId);
+
+    ConsistPantoCommand getConsistPantoCommand(UUID consistId);
+
+    void setAutoLowerOverride(@Nullable Boolean enabled);
+
+    boolean isAutoLowerEffective();
+
+    String formatPantoStatus(UUID consistId);
 
     void setTapStrategyMode(CatenaryTapStrategy.Mode mode);
 

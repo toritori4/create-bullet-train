@@ -99,6 +99,14 @@ public final class Phase3Config {
             .comment("Stage 3C (Experimental): Maximum clamped physical roll magnitude in degrees when experimental_physical_roll is enabled (default 18.0 deg).")
             .defineInRange("experimental_physical_roll_max_deg", 18.0, 0.0, 20.0);
 
+    public static final ModConfigSpec.BooleanValue AUTO_LOWER_PANTOGRAPH_NON_ELECTRIFIED = BUILDER
+            .comment("Stage 3D-1: Automatically lower pantographs after continuous loss of catenary wire (non-electrified track) and auto-raise when entering electrified track.")
+            .define("auto_lower_pantograph_non_electrified", true);
+
+    public static final ModConfigSpec.IntValue AUTO_LOWER_NO_WIRE_DELAY_TICKS = BUILDER
+            .comment("Stage 3D-1: Consecutive ticks without catenary wire before automatic pantograph lowering triggers (default 50 ticks = 2.5s; prevents false lowering at air sections).")
+            .defineInRange("auto_lower_no_wire_delay_ticks", 50, 10, 200);
+
     static {
         BUILDER.pop();
     }
@@ -186,5 +194,13 @@ public final class Phase3Config {
 
     public static double experimentalPhysicalRollMaxDeg() {
         return EXPERIMENTAL_PHYSICAL_ROLL_MAX_DEG.get();
+    }
+
+    public static boolean autoLowerPantographNonElectrified() {
+        return AUTO_LOWER_PANTOGRAPH_NON_ELECTRIFIED.get();
+    }
+
+    public static int autoLowerNoWireDelayTicks() {
+        return AUTO_LOWER_NO_WIRE_DELAY_TICKS.get();
     }
 }

@@ -6,6 +6,8 @@ import com.example.bullettrain.datapack.RollingStockProfileManager;
 import com.example.bullettrain.item.CatenaryStringerState;
 import com.example.bullettrain.track.ClientTrackCantCache;
 import com.example.bullettrain.track.HighSpeedTrackSavedData;
+import java.util.function.Consumer;
+import javax.annotation.Nullable;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
@@ -21,9 +23,16 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
  * selection / preview synchronization.
  */
 public final class ModNetworking {
-    private static final String PROTOCOL_VERSION = "3";
+    private static final String PROTOCOL_VERSION = "4";
+
+    @Nullable
+    private static volatile Consumer<ServerPlayer> togglePantographHandler;
 
     private ModNetworking() {
+    }
+
+    public static void setTogglePantographHandler(@Nullable Consumer<ServerPlayer> handler) {
+        togglePantographHandler = handler;
     }
 
     public static void onRegisterPayloadHandlers(RegisterPayloadHandlersEvent event) {
@@ -58,6 +67,11 @@ public final class ModNetworking {
                 CatenaryStringerActionPayload.TYPE,
                 CatenaryStringerActionPayload.STREAM_CODEC,
                 ModNetworking::handleCatenaryStringerAction
+        );
+        registrar.playToServer(
+                TogglePantographPayload.TYPE,
+                TogglePantographPayload.STREAM_CODEC,
+                ModNetworking::handleTogglePantograph
         );
     }
 
@@ -139,6 +153,18 @@ public final class ModNetworking {
         });
     }
 
+    private static void handleTogglePantograph(TogglePantographPayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (!(context.player() instanceof ServerPlayer player)) {
+                return;
+            }
+            Consumer<ServerPlayer> handler = togglePantographHandler;
+            if (handler != null) {
+                handler.accept(player);
+            }
+        });
+    }
+
     public static void sendToDimension(ServerLevel level, SyncTrackCantPayload payload) {
         if (level.players().isEmpty()) {
             return;
@@ -167,5 +193,9 @@ public final class ModNetworking {
 
     public static void sendCatenaryStringerActionToServer(CatenaryStringerActionPayload payload) {
         PacketDistributor.sendToServer(payload);
+    }
+
+    public static void sendTogglePantographToServer() {
+        PacketDistributor.sendToServer(TogglePantographPayload.INSTANCE);
     }
 }

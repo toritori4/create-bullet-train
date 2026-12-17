@@ -44,7 +44,9 @@ public final class SweepPantographSensor {
             String feederId,
             int sweepSectionCount,
             int sweepCandidateCount,
-            Set<String> contactingFeederIds
+            Set<String> contactingFeederIds,
+            double wireWorldY,
+            double railRefY
     ) {
         public static ContactSample disconnected(Vec3 pos, int sections, int candidates) {
             return new ContactSample(
@@ -55,7 +57,9 @@ public final class SweepPantographSensor {
                     FeederTopologyIndex.FEEDER_NONE,
                     sections,
                     candidates,
-                    Set.of()
+                    Set.of(),
+                    Double.NaN,
+                    pos.y - Phase0bConfig.pantoHeightAboveRailM()
             );
         }
     }
@@ -130,6 +134,7 @@ public final class SweepPantographSensor {
         InWorldNodeConnection bestSpan = null;
         float bestT = 0.5f;
         String bestFeeder = FeederTopologyIndex.FEEDER_NONE;
+        double bestWireY = Double.NaN;
         double bestScore = Double.POSITIVE_INFINITY;
         Set<String> contactingFeeders = new HashSet<>();
 
@@ -184,6 +189,7 @@ public final class SweepPantographSensor {
                 bestSpan = conn;
                 bestT = (float) t;
                 bestFeeder = feederId;
+                bestWireY = qy;
             }
         }
 
@@ -199,7 +205,9 @@ public final class SweepPantographSensor {
                 bestFeeder,
                 sectionCount,
                 candidates.size(),
-                Collections.unmodifiableSet(contactingFeeders)
+                Collections.unmodifiableSet(contactingFeeders),
+                bestWireY,
+                currPos.y - Phase0bConfig.pantoHeightAboveRailM()
         );
     }
 

@@ -66,7 +66,17 @@
   "gui.bullet_train.cant_config.turnout_warning": "Turnout / Intersection: 0° cant forced at junction.",
   "gui.bullet_train.cant_config.hint": "Scroll values to preview live cant in world.",
 
+  "key.categories.bullet_train": "Create : Bullet Train",
+  "key.bullet_train.toggle_pantograph": "Toggle Pantograph (Raise / Lower)",
+  "message.bullet_train.pantograph.individual_raised": "[Pantograph] Individual pantograph: RAISED",
+  "message.bullet_train.pantograph.individual_lowered": "[Pantograph] Individual pantograph: LOWERED",
+  "message.bullet_train.pantograph.consist_auto_raise": "[Pantograph] Consist pantograph: RAISED (Auto)",
+  "message.bullet_train.pantograph.consist_force_lower": "[Pantograph] Consist pantograph: LOWERED (Force)",
+  "message.bullet_train.pantograph.not_aboard": "[Pantograph] Must be aboard a train to toggle pantographs.",
+
   "bullet_train.configuration.title": "Create : Bullet Train Configs",
   "bullet_train.configuration.section.bullet_train.common.toml": "Create : Bullet Train Configs",
-  "bullet_train.configuration.section.bullet_train.common.toml.title": "Create : Bullet Train Configs"
+  "bullet_train.configuration.section.bullet_train.common.toml.title": "Create : Bullet Train Configs",
+  "bullet_train.configuration.section.bullet_train.client.toml": "Create : Bullet Train Client Configs",
+  "bullet_train.configuration.section.bullet_train.client.toml.title": "Create : Bullet Train Client Configs"
 }

@@ -66,7 +66,17 @@
   "gui.bullet_train.cant_config.turnout_warning": "分岐器・交差点検知: 接続部は 0° 強制",
   "gui.bullet_train.cant_config.hint": "ホイール操作でリアルタイムにカントを仮プレビュー",
 
+  "key.categories.bullet_train": "Create : Bullet Train",
+  "key.bullet_train.toggle_pantograph": "パンタグラフ昇降切替",
+  "message.bullet_train.pantograph.individual_raised": "[パンタグラフ] 個別パンタグラフ: 上昇",
+  "message.bullet_train.pantograph.individual_lowered": "[パンタグラフ] 個別パンタグラフ: 降下",
+  "message.bullet_train.pantograph.consist_auto_raise": "[パンタグラフ] 編成パンタグラフ: 上昇（架線自動追従）",
+  "message.bullet_train.pantograph.consist_force_lower": "[パンタグラフ] 編成パンタグラフ: 強制降下",
+  "message.bullet_train.pantograph.not_aboard": "[パンタグラフ] 列車に乗車中のみ操作できます。",
+
   "bullet_train.configuration.title": "Create : Bullet Train 設定",
   "bullet_train.configuration.section.bullet_train.common.toml": "Create : Bullet Train 設定",
-  "bullet_train.configuration.section.bullet_train.common.toml.title": "Create : Bullet Train 設定"
+  "bullet_train.configuration.section.bullet_train.common.toml.title": "Create : Bullet Train 設定",
+  "bullet_train.configuration.section.bullet_train.client.toml": "Create : Bullet Train クライアント設定",
+  "bullet_train.configuration.section.bullet_train.client.toml.title": "Create : Bullet Train クライアント設定"
 }

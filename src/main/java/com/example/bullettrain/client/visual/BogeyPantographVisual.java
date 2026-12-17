@@ -16,29 +16,45 @@ import dev.ryanhcode.sable.sublevel.ClientSubLevel;
 import dev.ryanhcode.sable.sublevel.plot.LevelPlot;
 import java.util.function.Consumer;
 import net.minecraft.core.Direction;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
+import net.minecraft.world.phys.Vec3;
 import org.joml.Quaterniond;
 import org.joml.Quaternionf;
 
 /**
  * Flywheel {@link SimpleDynamicVisual} for {@link PantographBlockEntity} / {@link BogeyPantographBlockEntity}
- * (Spec v1.2 §4.3; Phase 3 Stage 3D-1 single-arm pantograph overhaul).
+ * (Spec v1.2 §4.3; Stage 3D-1 single-arm articulated 2-link IK, smooth folding, catenary height tracking,
+ * and carbody counter-roll horizontal stabilization).
  *
- * <p>Uses custom Create/CEE-aligned {@link ModPartialModels} for the single-arm pantograph assembly and applies
- * the exact inverse of the parent {@link ClientSubLevel}'s visual cant+tilt roll so the collector pan stays
- * strictly horizontal and centered over the catenary wire even while the carbody tilts.
+ * <p>Respects BOTH consist-wide extension (from {@link ClientCarriageVisualCache}) AND each individual
+ * {@link PantographBlockEntity#isManualRaised()} flag so right-clicking a single pantograph on a multi-panto
+ * car or in the Overworld smoothly folds/unfolds only that individual block without any {@code BlockState} writes.
  */
 public final class BogeyPantographVisual<T extends PantographBlockEntity> extends AbstractBlockEntityVisual<T>
         implements SimpleDynamicVisual {
+
+    private static final float EXTENSION_RATE_PER_SEC = 0.85f;      // ~1.18s full stroke (matches server 24t = 1.2s)
+    private static final float WIRE_HEIGHT_TRACK_RATE = 4.5f;       // blocks/sec smooth wire height tracking
+    private static final float WIRE_HOLD_BEFORE_DRIFT_SEC = 1.0f;   // hold height across air sections
 
     private final TransformedInstance baseFrame;
     private final TransformedInstance lowerArm;
     private final TransformedInstance upperArm;
     private final TransformedInstance collectorPan;
 
+    private float localExtension;
+    private float smoothedContactTopY = PantographKinematics.DEFAULT_RAISED_CONTACT_TOP_Y;
+    private float lastValidContactTopY = PantographKinematics.DEFAULT_RAISED_CONTACT_TOP_Y;
+    private float noWireHoldSec;
+    private long lastFrameNanos;
+
     public BogeyPantographVisual(VisualizationContext ctx, T blockEntity, float partialTick) {
         super(ctx, blockEntity, partialTick);
+        this.localExtension = blockEntity.isManualRaised() ? 1.0f : 0.0f;
+        this.lastFrameNanos = System.nanoTime();
+
         boolean isBogeyDirect = blockEntity instanceof BogeyPantographBlockEntity;
         this.baseFrame = instancerProvider()
                 .instancer(
@@ -64,7 +80,10 @@ public final class BogeyPantographVisual<T extends PantographBlockEntity> extend
     }
 
     private void updateInstances(float partialTick) {
-        boolean raised = true;
+        long nowNanos = System.nanoTime();
+        float dtSec = Mth.clamp((nowNanos - lastFrameNanos) * 1.0e-9f, 0.0f, 0.1f);
+        lastFrameNanos = nowNanos;
+
         Quaternionf counterRoll = new Quaternionf();
         float lateralCenterFixX = 0.0f;
         float lateralCenterFixZ = 0.0f;
@@ -80,11 +99,53 @@ public final class BogeyPantographVisual<T extends PantographBlockEntity> extend
                 }
             }
         }
+
+        boolean individualRaised = this.blockEntity.isManualRaised();
+        float targetExtension;
+
         if (clientSub != null) {
             ClientCarriageVisualCache.CarriageVisualState vis = ClientCarriageVisualCache.get(clientSub.getUniqueId());
-            if (vis != null) {
-                raised = vis.pantoRaised;
+            if (!individualRaised) {
+                targetExtension = 0.0f;
+            } else if (vis != null) {
+                targetExtension = vis.interpolatedPantoExtension(partialTick);
+            } else {
+                targetExtension = 1.0f;
             }
+
+            // Smooth catenary wire height tracking per individual pantograph block position
+            if (vis != null) {
+                float wireWorldY = vis.interpolatedPantoWireWorldY(partialTick);
+                if (Float.isFinite(wireWorldY)) {
+                    Vec3 baseWorld = clientSub.logicalPose().transformPosition(
+                            new Vec3(this.pos.getX() + 0.5, this.pos.getY(), this.pos.getZ() + 0.5)
+                    );
+                    float measuredTopY = Mth.clamp(
+                            wireWorldY - (float) baseWorld.y,
+                            PantographKinematics.MIN_CONTACT_TOP_Y,
+                            PantographKinematics.MAX_CONTACT_TOP_Y
+                    );
+                    lastValidContactTopY = measuredTopY;
+                    noWireHoldSec = 0.0f;
+                    smoothedContactTopY = moveToward(smoothedContactTopY, measuredTopY, WIRE_HEIGHT_TRACK_RATE * dtSec);
+                } else {
+                    noWireHoldSec += dtSec;
+                    if (noWireHoldSec > WIRE_HOLD_BEFORE_DRIFT_SEC) {
+                        smoothedContactTopY = moveToward(
+                                smoothedContactTopY,
+                                PantographKinematics.DEFAULT_RAISED_CONTACT_TOP_Y,
+                                1.5f * dtSec
+                        );
+                    } else {
+                        smoothedContactTopY = moveToward(
+                                smoothedContactTopY,
+                                lastValidContactTopY,
+                                WIRE_HEIGHT_TRACK_RATE * dtSec
+                        );
+                    }
+                }
+            }
+
             ClientVisualRollTracker.AppliedRoll applied = ClientVisualRollTracker.get(clientSub.getUniqueId());
             if (applied != null && Math.abs(applied.totalRollRad) > 1.0e-5f) {
                 // Local counter-rotation: q_counter = q_base^-1 * q_roll^-1 * q_base
@@ -105,7 +166,15 @@ public final class BogeyPantographVisual<T extends PantographBlockEntity> extend
                 liftCompY = (float) localShift.y;
                 lateralCenterFixZ = (float) localShift.z;
             }
+        } else {
+            // Standalone Overworld placement: individual right-click smoothly animates fold/unfold
+            targetExtension = individualRaised ? 1.0f : 0.0f;
+            smoothedContactTopY = PantographKinematics.DEFAULT_RAISED_CONTACT_TOP_Y;
         }
+
+        localExtension = moveToward(localExtension, targetExtension, EXTENSION_RATE_PER_SEC * dtSec);
+
+        PantographKinematics.Pose ik = PantographKinematics.solve(localExtension, smoothedContactTopY);
 
         Direction facing = blockState.hasProperty(HorizontalDirectionalBlock.FACING)
                 ? blockState.getValue(HorizontalDirectionalBlock.FACING)
@@ -124,51 +193,52 @@ public final class BogeyPantographVisual<T extends PantographBlockEntity> extend
                 .uncenter()
                 .setChanged();
 
-        // Single-arm articulated kinematics (in local block space where center = (0.5, 0.5, 0.5)):
-        //   Raised:  base pivot (0, -0.10, +0.22) -> elbow (0, +0.49, -0.18) -> collector (0, +1.05, +0.02)
-        //   Lowered: folded neatly above insulator frame at collector y = +0.16 (0.66 blocks above roof)
-        float lowerMidY = raised ? 0.20f : 0.02f;
-        float lowerMidZ = raised ? 0.02f : 0.00f;
-        float lowerPitch = raised ? -0.58f : -1.32f;
+        // Shared counter-rolled linkage origin so P0, P1, and P2 remain watertight (0 px gap) even at 15° roll
+        float lx = bx + lateralCenterFixX;
+        float ly = by + liftCompY;
+        float lz = bz + lateralCenterFixZ;
 
-        float upperMidY = raised ? 0.76f : 0.10f;
-        float upperMidZ = raised ? -0.08f : -0.04f;
-        float upperPitch = raised ? 0.42f : 1.32f;
-
-        float collectorY = raised ? 1.05f : 0.18f;
-        float collectorZ = raised ? 0.02f : 0.00f;
-
-        // 2. Lower single-arm strut (counter-rolled)
+        // 2. Lower single-arm strut (scaled to L1 = 1.45 b around bottom hinge)
         lowerArm.setIdentityTransform()
-                .translate(bx + lateralCenterFixX * 0.4f, by + liftCompY * 0.4f, bz + lateralCenterFixZ * 0.4f)
+                .translate(lx, ly, lz)
                 .center()
                 .rotate(counterRoll)
                 .rotateY(yawRad)
-                .translate(0.0f, lowerMidY, lowerMidZ)
-                .rotateX(lowerPitch)
-                .uncenter()
+                .translate(0.0f, ik.p0Y() - 0.5f, ik.p0Z() - 0.5f)
+                .rotateX(ik.lowerRotX())
+                .scale(1.0f, PantographKinematics.LOWER_SCALE_Y, 1.0f)
+                .translate(-0.5f, -PantographKinematics.LOWER_HINGE_Y, -0.5f)
                 .setChanged();
 
-        // 3. Upper twin-tube arm (counter-rolled)
+        // 3. Upper twin-tube arm (scaled to L2 = 1.45 b around elbow hinge P1)
         upperArm.setIdentityTransform()
-                .translate(bx + lateralCenterFixX * 0.75f, by + liftCompY * 0.75f, bz + lateralCenterFixZ * 0.75f)
+                .translate(lx, ly, lz)
                 .center()
                 .rotate(counterRoll)
                 .rotateY(yawRad)
-                .translate(0.0f, upperMidY, upperMidZ)
-                .rotateX(upperPitch)
-                .uncenter()
+                .translate(0.0f, ik.p1Y() - 0.5f, ik.p1Z() - 0.5f)
+                .rotateX(ik.upperRotX())
+                .scale(1.0f, PantographKinematics.UPPER_SCALE_Y, 1.0f)
+                .translate(-0.5f, -PantographKinematics.UPPER_HINGE_Y, -0.5f)
                 .setChanged();
 
-        // 4. Wide twin-strip graphite+copper collector head with swept horns (strictly horizontal!)
+        // 4. Wide twin-strip graphite+copper collector head with swept horns (strictly horizontal at P2!)
         collectorPan.setIdentityTransform()
-                .translate(bx + lateralCenterFixX, by + liftCompY, bz + lateralCenterFixZ)
+                .translate(lx, ly, lz)
                 .center()
                 .rotate(counterRoll)
                 .rotateY(yawRad)
-                .translate(0.0f, collectorY, collectorZ)
-                .uncenter()
+                .translate(0.0f, ik.p2Y() - 0.5f, ik.p2Z() - 0.5f)
+                .translate(-0.5f, -PantographKinematics.COLLECTOR_WRIST_Y, -0.5f)
                 .setChanged();
+    }
+
+    private static float moveToward(float current, float target, float maxDelta) {
+        float diff = target - current;
+        if (Math.abs(diff) <= maxDelta) {
+            return target;
+        }
+        return current + Math.signum(diff) * maxDelta;
     }
 
     @Override

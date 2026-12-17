@@ -93,11 +93,12 @@ public record TrainConsistSnapshot(
             List<BlockEntity> beListRef,
             int motorCount,
             int pantographCount,
+            List<PantographBlockEntity> pantographBes,
             float motorOffsetX,
             float motorOffsetY,
             float motorOffsetZ
     ) {
-        static final CachedCarEquipment EMPTY = new CachedCarEquipment(List.of(), 0, 0, 0.0f, 0.0f, 0.0f);
+        static final CachedCarEquipment EMPTY = new CachedCarEquipment(List.of(), 0, 0, List.of(), 0.0f, 0.0f, 0.0f);
     }
 
     private static final Map<UUID, CachedCarEquipment> CAR_EQUIPMENT_CACHE = new ConcurrentHashMap<>();
@@ -157,6 +158,7 @@ public record TrainConsistSnapshot(
             List<UUID> wheelSubLevelIds,
             int motorCount,
             int pantographCount,
+            int manualRaisedPantographCount,
             float motorOffsetX,
             float motorOffsetY,
             float motorOffsetZ
@@ -190,6 +192,7 @@ public record TrainConsistSnapshot(
                     wheelSubLevelIds,
                     1,
                     hasPantograph ? 1 : 0,
+                    hasPantograph ? 1 : 0,
                     0.0f,
                     0.0f,
                     0.0f
@@ -198,6 +201,10 @@ public record TrainConsistSnapshot(
 
         public boolean hasTractionMotor() {
             return motorCount > 0;
+        }
+
+        public boolean hasManualRaisedPantograph() {
+            return manualRaisedPantographCount > 0;
         }
     }
 
@@ -367,6 +374,7 @@ public record TrainConsistSnapshot(
 
         int motors = 0;
         int pantos = 0;
+        List<PantographBlockEntity> pantoBes = new ArrayList<>(2);
         double sumMx = 0.0;
         double sumMy = 0.0;
         double sumMz = 0.0;
@@ -389,8 +397,9 @@ public record TrainConsistSnapshot(
                 sumMx += (bp.getX() + 0.5) - center.getX();
                 sumMy += (bp.getY() + 0.5) - center.getY();
                 sumMz += (bp.getZ() + 0.5) - center.getZ();
-            } else if (be instanceof PantographBlockEntity) {
+            } else if (be instanceof PantographBlockEntity pbe) {
                 pantos++;
+                pantoBes.add(pbe);
             }
         }
 
@@ -398,7 +407,9 @@ public record TrainConsistSnapshot(
         float offY = motors > 0 ? (float) (sumMy / motors) : 0.0f;
         float offZ = motors > 0 ? (float) (sumMz / motors) : 0.0f;
 
-        CachedCarEquipment fresh = new CachedCarEquipment(allBes, motors, pantos, offX, offY, offZ);
+        CachedCarEquipment fresh = new CachedCarEquipment(
+                allBes, motors, pantos, List.copyOf(pantoBes), offX, offY, offZ
+        );
         CAR_EQUIPMENT_CACHE.put(subId, fresh);
         return fresh;
     }
@@ -562,6 +573,17 @@ public record TrainConsistSnapshot(
                     .append(":p").append(pCnt);
 
             CachedCarEquipment eq = physEquip[cIdx];
+            int manualRaisedCnt;
+            if (virtualEquipmentActive) {
+                manualRaisedCnt = pCnt;
+            } else {
+                manualRaisedCnt = 0;
+                for (PantographBlockEntity pbe : eq.pantographBes()) {
+                    if (pbe != null && !pbe.isRemoved() && pbe.isManualRaised()) {
+                        manualRaisedCnt++;
+                    }
+                }
+            }
             byCanonicalIdx[cIdx] = new CarSnapshot(
                     cIdx,
                     cIdx,
@@ -577,6 +599,7 @@ public record TrainConsistSnapshot(
                     wheelIds,
                     mCnt,
                     pCnt,
+                    manualRaisedCnt,
                     eq.motorOffsetX(),
                     eq.motorOffsetY(),
                     eq.motorOffsetZ()
@@ -605,6 +628,7 @@ public record TrainConsistSnapshot(
                     base.wheelSubLevelIds(),
                     base.motorCount(),
                     base.pantographCount(),
+                    base.manualRaisedPantographCount(),
                     base.motorOffsetX(),
                     base.motorOffsetY(),
                     base.motorOffsetZ()

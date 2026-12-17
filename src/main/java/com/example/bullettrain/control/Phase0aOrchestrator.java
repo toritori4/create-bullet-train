@@ -41,6 +41,8 @@ import com.lycoris.loconautics.trainphysics.state.SableTrainRegistry;
 import dev.ryanhcode.sable.api.physics.handle.RigidBodyHandle;
 import dev.ryanhcode.sable.api.sublevel.ServerSubLevelContainer;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
+import dev.ryanhcode.sable.companion.SableCompanion;
+import dev.ryanhcode.sable.companion.SubLevelAccess;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -54,6 +56,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import javax.annotation.Nullable;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -1163,7 +1166,8 @@ public final class Phase0aOrchestrator {
         //           (carries visual roll + per-car M/T 3D VVVF audio metadata + physicalRollApplied guard; ZERO BlockState writes)
         // =====================================================================
         boolean anyHvEnergized = isElectrifiedEmu && p4a != null && p4a.hvEnergizedUnits() > 0;
-        boolean pantoRaised = isElectrifiedEmu && (consistStep15 == null || consistStep15.anyPantoConnected());
+        float pantoExtension = isElectrifiedEmu && consistStep15 != null ? consistStep15.pantoExtension() : 0.0f;
+        boolean pantoRaised = isElectrifiedEmu && (consistStep15 == null || pantoExtension > 0.05f);
         float tractionRatio = isElectrifiedEmu
                 ? (float) Mth.clamp(ceeTractionAccel / Math.max(0.5, Phase0bConfig.maxTractionAccelBps2()), 0.0, 1.0)
                 : 0.0f;
@@ -1174,10 +1178,12 @@ public final class Phase0aOrchestrator {
                 level,
                 consist,
                 stage1b,
+                consistStep15,
                 p4a,
                 obsTick,
                 (float) speedBps,
                 pantoRaised,
+                pantoExtension,
                 anyHvEnergized,
                 vvvfNotch,
                 tractionRatio,
@@ -2074,10 +2080,12 @@ public final class Phase0aOrchestrator {
             ServerLevel level,
             TrainConsistSnapshot consist,
             TiltingBogieController.ConsistDynamicsSnapshot stage1b,
+            @Nullable CeeCircuitBridge.ConsistStep15Observation consistStep15,
             @Nullable CeeCircuitBridge.Phase4aEvaluation p4a,
             long obsTick,
             float speedBps,
             boolean pantoRaised,
+            float pantoExtension,
             boolean hvEnergized,
             float vvvfNotch,
             float tractionRatio,
@@ -2103,6 +2111,9 @@ public final class Phase0aOrchestrator {
             float motorOffX = carSnap != null ? carSnap.motorOffsetX() : 0.0f;
             float motorOffY = carSnap != null ? carSnap.motorOffsetY() : 0.0f;
             float motorOffZ = carSnap != null ? carSnap.motorOffsetZ() : 0.0f;
+            float carWireWorldY = (isElectrifiedEmu && consistStep15 != null && carSnap != null)
+                    ? consistStep15.spatialWireWorldYForCar(carSnap.canonicalIndex())
+                    : Float.NaN;
 
             SyncCarriageVisualPayload next = new SyncCarriageVisualPayload(
                     cd.subLevelId(),
@@ -2128,9 +2139,14 @@ public final class Phase0aOrchestrator {
                     motorOffX,
                     motorOffY,
                     motorOffZ,
-                    physicalRollApplied
+                    physicalRollApplied,
+                    pantoExtension,
+                    carWireWorldY
             );
             SyncCarriageVisualPayload prev = lastSentCarVisuals.get(cd.subLevelId());
+            boolean wireYChanged = prev == null
+                    || (Float.isNaN(prev.pantoWireWorldY()) != Float.isNaN(next.pantoWireWorldY()))
+                    || (!Float.isNaN(next.pantoWireWorldY()) && Math.abs(prev.pantoWireWorldY() - next.pantoWireWorldY()) > 0.02f);
             boolean changed = prev == null
                     || Math.abs(prev.cantRad() - next.cantRad()) > 5.0e-4f
                     || Math.abs(prev.tiltRad() - next.tiltRad()) > 5.0e-4f
@@ -2139,6 +2155,8 @@ public final class Phase0aOrchestrator {
                     || Math.abs(prev.tractionRatio() - next.tractionRatio()) > 0.02f
                     || Math.abs(prev.regenRatio() - next.regenRatio()) > 0.02f
                     || prev.pantoRaised() != next.pantoRaised()
+                    || Math.abs(prev.pantoExtension() - next.pantoExtension()) > 0.01f
+                    || wireYChanged
                     || prev.hvEnergized() != next.hvEnergized()
                     || prev.huntingActive() != next.huntingActive()
                     || prev.inTunnel() != next.inTunnel()
@@ -2157,6 +2175,87 @@ public final class Phase0aOrchestrator {
                 ModNetworking.sendCarriageVisual(level, next);
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 3D-1 Pantograph Control Facade (P-key C2S + /btdebug panto ...)
+    // -------------------------------------------------------------------------
+
+    public void handlePlayerTogglePantograph(ServerPlayer player) {
+        SubLevelAccess sub = SableCompanion.INSTANCE.getTrackingOrVehicleSubLevel(player);
+        UUID foundConsistId = null;
+        if (sub != null) {
+            UUID subId = sub.getUniqueId();
+            for (TrainConsistSnapshot snap : lastConsists.values()) {
+                if (snap.findCarBySubLevelId(subId) != null) {
+                    foundConsistId = snap.consistId();
+                    break;
+                }
+            }
+        }
+        if (foundConsistId == null) {
+            player.displayClientMessage(Component.translatable("message.bullet_train.pantograph.not_aboard"), true);
+            return;
+        }
+        CeeCircuitBridge.ConsistPantoCommand next = ceeBridge.toggleConsistPantoCommand(foundConsistId);
+        String key = next == CeeCircuitBridge.ConsistPantoCommand.AUTO_RAISE
+                ? "message.bullet_train.pantograph.consist_auto_raise"
+                : "message.bullet_train.pantograph.consist_force_lower";
+        player.displayClientMessage(Component.translatable(key), true);
+    }
+
+    public int setConsistPantoCommandAll(CeeCircuitBridge.ConsistPantoCommand command) {
+        List<UUID> ids = commandTargetTrainIds();
+        for (UUID id : ids) {
+            ceeBridge.setConsistPantoCommand(id, command);
+        }
+        return ids.size();
+    }
+
+    public String toggleConsistPantoCommandAll() {
+        List<UUID> ids = commandTargetTrainIds();
+        if (ids.isEmpty()) {
+            return "no_active_consists";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (UUID id : ids) {
+            CeeCircuitBridge.ConsistPantoCommand next = ceeBridge.toggleConsistPantoCommand(id);
+            if (!sb.isEmpty()) {
+                sb.append(", ");
+            }
+            sb.append(id.toString().substring(0, 8)).append("->").append(next.name());
+        }
+        return sb.toString();
+    }
+
+    public String formatPantographStatusSummary() {
+        List<UUID> ids = commandTargetTrainIds();
+        if (ids.isEmpty()) {
+            return "[Panto] No tracked consists (auto_lower=" + ceeBridge.isAutoLowerEffective() + ")";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("[Panto] auto_lower=").append(ceeBridge.isAutoLowerEffective());
+        for (UUID id : ids) {
+            TrainConsistSnapshot snap = lastConsists.get(id);
+            CeeCircuitBridge.Phase4aEvaluation p4a = lastPhase4a.get(id);
+            sb.append("\n  [").append(id.toString().substring(0, 8)).append("]");
+            if (snap != null) {
+                sb.append(" mode=").append(snap.propulsionMode().wireName())
+                        .append(" (").append(snap.mtFormationLabel()).append(")");
+            }
+            sb.append(" ").append(ceeBridge.formatPantoStatus(id));
+            if (p4a != null) {
+                sb.append(String.format(
+                        Locale.ROOT,
+                        " | CEE V=%.1fV P=%.0fW units=%d valid=%s",
+                        p4a.wireVoltageV(),
+                        p4a.drawnPowerW(),
+                        p4a.hvEnergizedUnits(),
+                        p4a.resultValid()
+                ));
+            }
+        }
+        return sb.toString();
     }
 
     // -------------------------------------------------------------------------

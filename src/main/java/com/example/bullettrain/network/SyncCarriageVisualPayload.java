@@ -39,7 +39,9 @@ public record SyncCarriageVisualPayload(
         float motorOffsetX,
         float motorOffsetY,
         float motorOffsetZ,
-        boolean physicalRollApplied
+        boolean physicalRollApplied,
+        float pantoExtension,
+        float pantoWireWorldY
 ) implements CustomPacketPayload {
 
     public SyncCarriageVisualPayload(
@@ -71,7 +73,8 @@ public record SyncCarriageVisualPayload(
                 subLevelId, serverTick, cantRad, tiltRad, innerRailLift, worldFwdX, worldFwdZ,
                 speedBps, pantoRaised, hvEnergized, huntingActive, vvvfNotch, tractionRatio, regenRatio,
                 inTunnel, tunnelPressureNorm, soundProfile, vvvfRecordRunNo,
-                hasTractionMotor, unitEnergized, motorOffsetX, motorOffsetY, motorOffsetZ, false
+                hasTractionMotor, unitEnergized, motorOffsetX, motorOffsetY, motorOffsetZ,
+                false, pantoRaised ? 1.0f : 0.0f, Float.NaN
         );
     }
 
@@ -112,6 +115,8 @@ public record SyncCarriageVisualPayload(
         buf.writeFloat(payload.motorOffsetY);
         buf.writeFloat(payload.motorOffsetZ);
         buf.writeBoolean(payload.physicalRollApplied);
+        buf.writeFloat(payload.pantoExtension);
+        buf.writeFloat(payload.pantoWireWorldY);
     }
 
     private static SyncCarriageVisualPayload decode(RegistryFriendlyByteBuf buf) {
@@ -139,7 +144,9 @@ public record SyncCarriageVisualPayload(
                 buf.readFloat(),
                 buf.readFloat(),
                 buf.readFloat(),
-                buf.readBoolean()
+                buf.readBoolean(),
+                buf.readFloat(),
+                buf.readFloat()
         );
     }
 }

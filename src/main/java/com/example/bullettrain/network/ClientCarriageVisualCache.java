@@ -43,6 +43,10 @@ public final class ClientCarriageVisualCache {
         public float motorOffsetY;
         public float motorOffsetZ;
         public boolean physicalRollApplied;
+        public float prevPantoExtension = 1.0f;
+        public float pantoExtension = 1.0f;
+        public float prevPantoWireWorldY = Float.NaN;
+        public float pantoWireWorldY = Float.NaN;
         public long lastUpdateTick;
         public boolean initialized;
 
@@ -65,6 +69,20 @@ public final class ClientCarriageVisualCache {
         public float interpolatedInnerRailLift(float partialTick) {
             return Mth.lerp(Mth.clamp(partialTick, 0.0f, 1.0f), prevInnerRailLift, innerRailLift);
         }
+
+        public float interpolatedPantoExtension(float partialTick) {
+            return Mth.lerp(Mth.clamp(partialTick, 0.0f, 1.0f), prevPantoExtension, pantoExtension);
+        }
+
+        public float interpolatedPantoWireWorldY(float partialTick) {
+            if (!Float.isFinite(pantoWireWorldY)) {
+                return Float.NaN;
+            }
+            if (!Float.isFinite(prevPantoWireWorldY)) {
+                return pantoWireWorldY;
+            }
+            return Mth.lerp(Mth.clamp(partialTick, 0.0f, 1.0f), prevPantoWireWorldY, pantoWireWorldY);
+        }
     }
 
     private static final Map<UUID, CarriageVisualState> BY_SUBLEVEL = new ConcurrentHashMap<>();
@@ -78,11 +96,15 @@ public final class ClientCarriageVisualCache {
             state.prevCantRad = payload.cantRad();
             state.prevTiltRad = payload.tiltRad();
             state.prevInnerRailLift = payload.innerRailLift();
+            state.prevPantoExtension = payload.pantoExtension();
+            state.prevPantoWireWorldY = payload.pantoWireWorldY();
             state.initialized = true;
         } else {
             state.prevCantRad = state.cantRad;
             state.prevTiltRad = state.tiltRad;
             state.prevInnerRailLift = state.innerRailLift;
+            state.prevPantoExtension = state.pantoExtension;
+            state.prevPantoWireWorldY = state.pantoWireWorldY;
         }
         state.cantRad = payload.cantRad();
         state.tiltRad = payload.tiltRad();
@@ -114,6 +136,8 @@ public final class ClientCarriageVisualCache {
         state.motorOffsetY = payload.motorOffsetY();
         state.motorOffsetZ = payload.motorOffsetZ();
         state.physicalRollApplied = payload.physicalRollApplied();
+        state.pantoExtension = Mth.clamp(payload.pantoExtension(), 0.0f, 1.0f);
+        state.pantoWireWorldY = payload.pantoWireWorldY();
         state.lastUpdateTick = payload.serverTick();
     }
 
