@@ -89,7 +89,8 @@ public final class ModBlocks {
             () -> new TractionMotorBlock(BlockBehaviour.Properties.of()
                     .mapColor(MapColor.COLOR_LIGHT_GRAY)
                     .strength(2.5f, 6.0f)
-                    .sound(SoundType.METAL))
+                    .sound(SoundType.METAL)
+                    .noOcclusion())
     );
 
     public static final DeferredBlock<TrainComputerBlock> TRAIN_COMPUTER = BLOCKS.register(
@@ -97,7 +98,8 @@ public final class ModBlocks {
             () -> new TrainComputerBlock(BlockBehaviour.Properties.of()
                     .mapColor(MapColor.COLOR_GRAY)
                     .strength(2.0f, 6.0f)
-                    .sound(SoundType.METAL))
+                    .sound(SoundType.METAL)
+                    .noOcclusion())
     );
 
     public static final DeferredBlock<CompactUpsBlock> COMPACT_UPS = BLOCKS.register(
@@ -105,7 +107,8 @@ public final class ModBlocks {
             () -> new CompactUpsBlock(BlockBehaviour.Properties.of()
                     .mapColor(MapColor.COLOR_GREEN)
                     .strength(1.5f, 5.0f)
-                    .sound(SoundType.METAL))
+                    .sound(SoundType.METAL)
+                    .noOcclusion())
     );
 
     public static final DeferredBlock<TransponderBlock> TRANSPONDER = BLOCKS.register(
@@ -113,7 +116,8 @@ public final class ModBlocks {
             () -> new TransponderBlock(BlockBehaviour.Properties.of()
                     .mapColor(MapColor.COLOR_YELLOW)
                     .strength(1.5f, 5.0f)
-                    .sound(SoundType.METAL))
+                    .sound(SoundType.METAL)
+                    .noOcclusion())
     );
 
     public static final DeferredBlock<RegenAbsorberBlock> REGEN_ABSORBER = BLOCKS.register(
@@ -121,7 +125,8 @@ public final class ModBlocks {
             () -> new RegenAbsorberBlock(BlockBehaviour.Properties.of()
                     .mapColor(MapColor.COLOR_ORANGE)
                     .strength(2.5f, 8.0f)
-                    .sound(SoundType.METAL))
+                    .sound(SoundType.METAL)
+                    .noOcclusion())
     );
 
     private ModBlocks() {
