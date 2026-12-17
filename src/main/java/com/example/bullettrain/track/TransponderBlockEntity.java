@@ -1,6 +1,7 @@
 package com.example.bullettrain.track;
 
 import com.simibubi.create.api.equipment.goggles.IHaveGoggleInformation;
+import com.simibubi.create.content.trains.track.BezierTrackPointLocation;
 import com.simibubi.create.content.trains.track.TrackTargetingBehaviour;
 import com.simibubi.create.foundation.blockEntity.SmartBlockEntity;
 import com.simibubi.create.foundation.blockEntity.behaviour.BlockEntityBehaviour;
@@ -8,26 +9,30 @@ import java.util.List;
 import java.util.Locale;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 /**
  * Track-bound ATC/ATO Transponder BlockEntity using Create's {@link TrackTargetingBehaviour}.
  *
- * <p>Syncs configuration ({@link TransponderMode}, {@code paramValue}, {@code bidirectional}, and live
- * Redstone signal strength) directly into its {@link TransponderEdgePoint} on the {@code TrackGraph}
- * without writing any {@code BlockState} during motion.
+ * <p>Syncs per-direction configuration ({@link TransponderMode}, {@code paramValue}, and live
+ * Redstone signal strength) directly into its side slot of {@link TransponderEdgePoint} on the
+ * {@code TrackGraph}, and syncs {@link TransponderEdgePoint.OverlayState} ({@code SINGLE}/{@code DUAL}/{@code SKIP})
+ * to the client for persistent on-track plate rendering without writing any {@code BlockState} during motion.
  */
 public class TransponderBlockEntity extends SmartBlockEntity implements IHaveGoggleInformation {
     public TrackTargetingBehaviour<TransponderEdgePoint> edgePoint;
 
     private TransponderMode mode = TransponderMode.TSR;
     private double paramValue = TransponderMode.TSR.defaultParamValue();
-    private boolean bidirectional = true;
     private int lastRedstoneSignal;
+    private TransponderEdgePoint.OverlayState overlayState = TransponderEdgePoint.OverlayState.SINGLE;
 
     public TransponderBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
         super(type, pos, state);
@@ -46,16 +51,34 @@ public class TransponderBlockEntity extends SmartBlockEntity implements IHaveGog
             return;
         }
         int sig = level.getBestNeighborSignal(worldPosition);
-        if (sig != this.lastRedstoneSignal) {
+        boolean redstoneChanged = sig != this.lastRedstoneSignal;
+        if (redstoneChanged) {
             this.lastRedstoneSignal = sig;
-            pushToEdgePoint();
-        } else {
-            TransponderEdgePoint ep = edgePoint != null ? edgePoint.getEdgePoint() : null;
-            if (ep != null && (ep.getMode() != this.mode || Math.abs(ep.getParamValue() - this.paramValue) > 1.0e-6
-                    || ep.getCachedRedstoneSignal() != sig)) {
-                pushToEdgePoint();
-            }
         }
+
+        TransponderEdgePoint ep = edgePoint != null ? edgePoint.getEdgePoint() : null;
+        if (ep == null) {
+            setOverlayState(TransponderEdgePoint.OverlayState.SINGLE);
+            return;
+        }
+
+        boolean frontHint = isTargetFront();
+        Boolean boundSide = ep.getBoundSideFor(worldPosition);
+        TransponderEdgePoint.SideData currentSide = ep.getSide(boundSide != null ? boundSide : frontHint);
+        if (redstoneChanged
+                || currentSide == null
+                || currentSide.mode != this.mode
+                || Math.abs(currentSide.paramValue - this.paramValue) > 1.0e-6
+                || currentSide.cachedRedstoneSignal != this.lastRedstoneSignal) {
+            ep.syncFromBlockEntity(this, frontHint);
+        }
+
+        TransponderEdgePoint.OverlayState nextOverlay = ep.getOverlayFor(worldPosition);
+        setOverlayState(nextOverlay);
+    }
+
+    public boolean isTargetFront() {
+        return edgePoint == null || edgePoint.getTargetDirection() == Direction.AxisDirection.POSITIVE;
     }
 
     public TransponderMode getMode() {
@@ -66,18 +89,25 @@ public class TransponderBlockEntity extends SmartBlockEntity implements IHaveGog
         return paramValue;
     }
 
-    public boolean isBidirectional() {
-        return bidirectional;
-    }
-
     public int getLastRedstoneSignal() {
         return lastRedstoneSignal;
     }
 
-    public void configure(TransponderMode mode, double paramValue, boolean bidirectional) {
+    public TransponderEdgePoint.OverlayState getOverlayState() {
+        return overlayState;
+    }
+
+    private void setOverlayState(TransponderEdgePoint.OverlayState next) {
+        if (next == null || next == this.overlayState) {
+            return;
+        }
+        this.overlayState = next;
+        notifyUpdate();
+    }
+
+    public void configure(TransponderMode mode, double paramValue) {
         this.mode = mode == null ? TransponderMode.TSR : mode;
         this.paramValue = Double.isFinite(paramValue) ? paramValue : this.mode.defaultParamValue();
-        this.bidirectional = bidirectional;
         if (level != null) {
             this.lastRedstoneSignal = level.getBestNeighborSignal(worldPosition);
         }
@@ -85,20 +115,39 @@ public class TransponderBlockEntity extends SmartBlockEntity implements IHaveGog
         notifyUpdate();
     }
 
+    /**
+     * Backwards-compatible overload retained for callers passing the legacy bidirectional flag.
+     */
+    public void configure(TransponderMode mode, double paramValue, boolean ignoredLegacyBidirectional) {
+        configure(mode, paramValue);
+    }
+
     public TransponderMode cycleMode() {
         TransponderMode next = this.mode.next();
-        configure(next, next.defaultParamValue(), this.bidirectional);
+        configure(next, next.defaultParamValue());
         return next;
     }
 
     public void pushToEdgePoint() {
         TransponderEdgePoint ep = edgePoint != null ? edgePoint.getEdgePoint() : null;
         if (ep != null) {
-            ep.setMode(this.mode);
-            ep.setParamValue(this.paramValue);
-            ep.setBidirectional(this.bidirectional);
-            ep.setCachedRedstoneSignal(this.lastRedstoneSignal);
+            ep.syncFromBlockEntity(this, isTargetFront());
+            setOverlayState(ep.getOverlayFor(worldPosition));
         }
+    }
+
+    @Override
+    protected AABB createRenderBoundingBox() {
+        if (edgePoint == null) {
+            return super.createRenderBoundingBox();
+        }
+        BlockPos trackPos = edgePoint.getGlobalPosition();
+        AABB box = new AABB(Vec3.atLowerCornerOf(worldPosition), Vec3.atLowerCornerOf(trackPos));
+        BezierTrackPointLocation bezier = edgePoint.getTargetBezier();
+        if (bezier != null && bezier.curveTarget() != null) {
+            box = box.minmax(new AABB(bezier.curveTarget()));
+        }
+        return box.inflate(2.5);
     }
 
     @Override
@@ -106,8 +155,8 @@ public class TransponderBlockEntity extends SmartBlockEntity implements IHaveGog
         super.write(tag, registries, clientPacket);
         tag.putString("Mode", this.mode.wireName());
         tag.putDouble("ParamValue", this.paramValue);
-        tag.putBoolean("Bidirectional", this.bidirectional);
         tag.putInt("RedstoneSignal", this.lastRedstoneSignal);
+        tag.putString("Overlay", this.overlayState.name());
     }
 
     @Override
@@ -115,8 +164,27 @@ public class TransponderBlockEntity extends SmartBlockEntity implements IHaveGog
         super.read(tag, registries, clientPacket);
         this.mode = TransponderMode.parseOrDefault(tag.getString("Mode"), TransponderMode.TSR);
         this.paramValue = tag.contains("ParamValue") ? tag.getDouble("ParamValue") : this.mode.defaultParamValue();
-        this.bidirectional = !tag.contains("Bidirectional") || tag.getBoolean("Bidirectional");
         this.lastRedstoneSignal = tag.getInt("RedstoneSignal");
+        this.overlayState = parseOverlayState(tag.getString("Overlay"));
+        invalidateRenderBoundingBox();
+
+        if (clientPacket && level != null && level.isClientSide && edgePoint != null) {
+            TransponderEdgePoint ep = edgePoint.getEdgePoint();
+            if (ep != null) {
+                ep.syncClientOccupancy(isTargetFront(), this.overlayState);
+            }
+        }
+    }
+
+    private static TransponderEdgePoint.OverlayState parseOverlayState(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return TransponderEdgePoint.OverlayState.SINGLE;
+        }
+        try {
+            return TransponderEdgePoint.OverlayState.valueOf(raw);
+        } catch (IllegalArgumentException ignored) {
+            return TransponderEdgePoint.OverlayState.SINGLE;
+        }
     }
 
     @Override
@@ -128,6 +196,9 @@ public class TransponderBlockEntity extends SmartBlockEntity implements IHaveGog
             case GRADE_WARNING -> String.format(Locale.ROOT, "Grade Warning (%.1f%%)", paramValue);
         };
         tooltip.add(Component.literal("    ATC/ATO Transponder: " + detail).withStyle(ChatFormatting.GOLD));
+        boolean paired = overlayState != TransponderEdgePoint.OverlayState.SINGLE;
+        String dirInfo = paired ? "Bidirectional Pair (2-Way Track)" : "Single-Direction";
+        tooltip.add(Component.literal("    Track Link: " + dirInfo).withStyle(paired ? ChatFormatting.AQUA : ChatFormatting.GRAY));
         return true;
     }
 }

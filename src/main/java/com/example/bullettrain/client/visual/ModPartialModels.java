@@ -23,6 +23,10 @@ public final class ModPartialModels {
     public static final PartialModel HIGH_SPEED_TRACK_SEGMENT_LEFT = block("high_speed_track/segment_left");
     public static final PartialModel HIGH_SPEED_TRACK_SEGMENT_RIGHT = block("high_speed_track/segment_right");
 
+    // Persistent on-track ATC Transponder directional / bidirectional overlay plates
+    public static final PartialModel TRANSPONDER_OVERLAY_SINGLE = block("transponder/overlay_single");
+    public static final PartialModel TRANSPONDER_OVERLAY_DUAL = block("transponder/overlay_dual");
+
     private ModPartialModels() {
     }
 

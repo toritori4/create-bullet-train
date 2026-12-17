@@ -10,6 +10,7 @@ import com.example.bullettrain.client.visual.BogeyPantographVisual;
 import com.example.bullettrain.client.visual.HighSpeedTrackRenderer;
 import com.example.bullettrain.client.visual.HighSpeedTrackVisual;
 import com.example.bullettrain.client.visual.ModPartialModels;
+import com.example.bullettrain.client.visual.TransponderRenderer;
 import com.example.bullettrain.item.CatenaryStringerUiHook;
 import com.example.bullettrain.registry.ModBlockEntities;
 import com.example.bullettrain.track.ClientTrackUiHook;
@@ -79,5 +80,6 @@ public class CreateBulletTrainClient {
         event.registerBlockEntityRenderer(ModBlockEntities.BULLET_TRAIN_BOGEY.get(), BogeyBlockEntityRenderer::new);
         event.registerBlockEntityRenderer(ModBlockEntities.BOGEY_PANTOGRAPH.get(), BogeyPantographRenderer::new);
         event.registerBlockEntityRenderer(ModBlockEntities.PANTOGRAPH.get(), BogeyPantographRenderer::new);
+        event.registerBlockEntityRenderer(ModBlockEntities.TRANSPONDER.get(), TransponderRenderer::new);
     }
 }

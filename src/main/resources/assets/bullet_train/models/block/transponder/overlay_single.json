@@ -1,0 +1,25 @@
+{
+  "credit": "Create : Bullet Train (Stage 3D-1) - Blockbench Ready",
+  "parent": "minecraft:block/block",
+  "ambientocclusion": false,
+  "textures": {
+    "top": "bullet_train:block/transponder_overlay_single",
+    "side": "bullet_train:block/industrial_iron",
+    "particle": "bullet_train:block/transponder_overlay_single"
+  },
+  "elements": [
+    {
+      "name": "atc_track_plate_single",
+      "from": [1, 1, 1],
+      "to": [15, 3, 15],
+      "faces": {
+        "north": {"uv": [1, 14, 15, 16], "texture": "#side"},
+        "east": {"uv": [1, 14, 15, 16], "texture": "#side"},
+        "south": {"uv": [1, 14, 15, 16], "texture": "#side"},
+        "west": {"uv": [1, 14, 15, 16], "texture": "#side"},
+        "up": {"uv": [0, 0, 16, 16], "texture": "#top"},
+        "down": {"uv": [1, 1, 15, 15], "texture": "#side"}
+      }
+    }
+  ]
+}

@@ -5,7 +5,9 @@ import com.example.bullettrain.control.Phase0aOrchestrator;
 import com.example.bullettrain.control.TrainComputerMonitor;
 import com.example.bullettrain.registry.ModBlocks;
 import com.example.bullettrain.track.TransponderBlockEntity;
+import com.example.bullettrain.track.TransponderEdgePoint;
 import com.example.bullettrain.track.TransponderMode;
+import com.simibubi.create.content.trains.track.TrackTargetingBlockItem;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
@@ -137,7 +139,8 @@ public final class Phase2aCommands {
                                                                                 IntegerArgumentType.getInteger(ctx, "y"),
                                                                                 IntegerArgumentType.getInteger(ctx, "z"),
                                                                                 StringArgumentType.getString(ctx, "mode"),
-                                                                                Double.NaN
+                                                                                Double.NaN,
+                                                                                "forward"
                                                                         ))
                                                                         .then(Commands.argument("param", DoubleArgumentType.doubleArg(0.0, 2000.0))
                                                                                 .executes(ctx -> placeTransponder(
@@ -146,8 +149,29 @@ public final class Phase2aCommands {
                                                                                         IntegerArgumentType.getInteger(ctx, "y"),
                                                                                         IntegerArgumentType.getInteger(ctx, "z"),
                                                                                         StringArgumentType.getString(ctx, "mode"),
-                                                                                        DoubleArgumentType.getDouble(ctx, "param")
-                                                                                ))))))))
+                                                                                        DoubleArgumentType.getDouble(ctx, "param"),
+                                                                                        "forward"
+                                                                                ))
+                                                                                .then(Commands.argument("direction", StringArgumentType.word())
+                                                                                        .executes(ctx -> placeTransponder(
+                                                                                                ctx.getSource(),
+                                                                                                IntegerArgumentType.getInteger(ctx, "x"),
+                                                                                                IntegerArgumentType.getInteger(ctx, "y"),
+                                                                                                IntegerArgumentType.getInteger(ctx, "z"),
+                                                                                                StringArgumentType.getString(ctx, "mode"),
+                                                                                                DoubleArgumentType.getDouble(ctx, "param"),
+                                                                                                StringArgumentType.getString(ctx, "direction")
+                                                                                        )))))))))
+                                .then(Commands.literal("inspect_transponder")
+                                        .then(Commands.argument("x", IntegerArgumentType.integer())
+                                                .then(Commands.argument("y", IntegerArgumentType.integer())
+                                                        .then(Commands.argument("z", IntegerArgumentType.integer())
+                                                                .executes(ctx -> inspectTransponder(
+                                                                        ctx.getSource(),
+                                                                        IntegerArgumentType.getInteger(ctx, "x"),
+                                                                        IntegerArgumentType.getInteger(ctx, "y"),
+                                                                        IntegerArgumentType.getInteger(ctx, "z")
+                                                                ))))))
                                 .then(Commands.literal("set_transponder_redstone")
                                         .then(Commands.argument("x", IntegerArgumentType.integer())
                                                 .then(Commands.argument("y", IntegerArgumentType.integer())
@@ -292,7 +316,7 @@ public final class Phase2aCommands {
         return 1;
     }
 
-    private int placeTransponder(CommandSourceStack src, int x, int y, int z, String modeStr, double param) {
+    private int placeTransponder(CommandSourceStack src, int x, int y, int z, String modeStr, double param, String dirStr) {
         if (!verifySafeOfflineWorldEdit(src)) {
             return 0;
         }
@@ -309,35 +333,124 @@ public final class Phase2aCommands {
             return 0;
         }
 
-        // Place transponder block cleanly 2 blocks beside the track so train gauge clearance is unobstructed
-        BlockPos bePos = trackPos.offset(0, 0, 2);
-        level.setBlock(bePos, ModBlocks.TRANSPONDER.get().defaultBlockState(), 3);
-        if (!(level.getBlockEntity(bePos) instanceof TransponderBlockEntity tbe)) {
-            src.sendFailure(Component.literal("[Phase2A] Failed creating TransponderBlockEntity at " + bePos.toShortString()));
-            return 0;
+        String dirNorm = dirStr == null ? "forward" : dirStr.trim().toLowerCase(Locale.ROOT);
+        boolean placeForward;
+        boolean placeReverse;
+        switch (dirNorm) {
+            case "forward", "neg", "east", "false" -> {
+                placeForward = true;
+                placeReverse = false;
+            }
+            case "reverse", "pos", "west", "true" -> {
+                placeForward = false;
+                placeReverse = true;
+            }
+            case "both", "dual" -> {
+                placeForward = true;
+                placeReverse = true;
+            }
+            default -> {
+                src.sendFailure(Component.literal("[Phase2A] Unknown direction: " + dirStr + " (use forward|reverse|both)"));
+                return 0;
+            }
         }
 
-        // Bind via verified TrackTargetingBehaviour NBT keys (Phase 2 Probe Report §1.3)
-        CompoundTag bindTag = new CompoundTag();
-        bindTag.putUUID("Id", UUID.randomUUID());
-        bindTag.put("TargetTrack", NbtUtils.writeBlockPos(trackPos.subtract(bePos)));
-        bindTag.putBoolean("TargetDirection", true);
-        bindTag.putBoolean("Ortho", false);
-        tbe.edgePoint.read(bindTag, level.registryAccess(), false);
-        tbe.edgePoint.createEdgePoint();
-
         double resolvedParam = Double.isFinite(param) ? param : mode.defaultParamValue();
-        tbe.configure(mode, resolvedParam, true);
+        StringBuilder summary = new StringBuilder();
+        if (placeForward) {
+            // TargetDirection=false (AxisDirection.NEGATIVE) corresponds to +X travel on XO straight tracks
+            TransponderBlockEntity tbe = placeSingleTransponder(level, trackPos, trackPos.offset(0, 0, 2), false, mode, resolvedParam);
+            if (tbe == null) {
+                src.sendFailure(Component.literal("[Phase2A] Failed creating forward TransponderBlockEntity at " + trackPos.offset(0, 0, 2).toShortString()));
+                return 0;
+            }
+            summary.append(String.format(Locale.ROOT, "fwd@%s(overlay=%s,ep=%s)",
+                    tbe.getBlockPos().toShortString(), tbe.getOverlayState().name(),
+                    tbe.edgePoint.getEdgePoint() != null ? "BOUND" : "PENDING"));
+        }
+        if (placeReverse) {
+            // TargetDirection=true (AxisDirection.POSITIVE) corresponds to -X travel on XO straight tracks
+            TransponderBlockEntity tbe = placeSingleTransponder(level, trackPos, trackPos.offset(0, 0, -2), true, mode, resolvedParam);
+            if (tbe == null) {
+                src.sendFailure(Component.literal("[Phase2A] Failed creating reverse TransponderBlockEntity at " + trackPos.offset(0, 0, -2).toShortString()));
+                return 0;
+            }
+            if (!summary.isEmpty()) {
+                summary.append(" + ");
+            }
+            summary.append(String.format(Locale.ROOT, "rev@%s(overlay=%s,ep=%s)",
+                    tbe.getBlockPos().toShortString(), tbe.getOverlayState().name(),
+                    tbe.edgePoint.getEdgePoint() != null ? "BOUND" : "PENDING"));
+        }
 
         src.sendSuccess(() -> Component.literal(String.format(
                 Locale.ROOT,
-                "[Phase2A] Placed & bound Transponder at %s -> track %s (mode=%s, param=%.1f, edgePoint=%s)",
-                bePos.toShortString(),
-                trackPos.toShortString(),
-                mode.wireName(),
-                resolvedParam,
-                tbe.edgePoint.getEdgePoint() != null ? "BOUND" : "PENDING"
+                "[Phase2A] Placed Transponder -> track %s (mode=%s, param=%.1f, %s)",
+                trackPos.toShortString(), mode.wireName(), resolvedParam, summary
         )), true);
+        return 1;
+    }
+
+    private static TransponderBlockEntity placeSingleTransponder(
+            ServerLevel level,
+            BlockPos trackPos,
+            BlockPos bePos,
+            boolean targetFront,
+            TransponderMode mode,
+            double param
+    ) {
+        level.setBlock(bePos, ModBlocks.TRANSPONDER.get().defaultBlockState(), 3);
+        if (!(level.getBlockEntity(bePos) instanceof TransponderBlockEntity tbe)) {
+            return null;
+        }
+        CompoundTag bindTag = new CompoundTag();
+        bindTag.putUUID("Id", UUID.randomUUID());
+        bindTag.put("TargetTrack", NbtUtils.writeBlockPos(trackPos.subtract(bePos)));
+        bindTag.putBoolean("TargetDirection", targetFront);
+        bindTag.putBoolean("Ortho", false);
+        tbe.edgePoint.read(bindTag, level.registryAccess(), false);
+        tbe.edgePoint.createEdgePoint();
+        tbe.configure(mode, param);
+        return tbe;
+    }
+
+    private int inspectTransponder(CommandSourceStack src, int x, int y, int z) {
+        ServerLevel level = src.getLevel();
+        BlockPos trackPos = new BlockPos(x, y, z);
+        StringBuilder sb = new StringBuilder();
+        sb.append("[TransponderInspect] track=").append(trackPos.toShortString());
+
+        org.apache.commons.lang3.mutable.MutableObject<TrackTargetingBlockItem.OverlapResult> posRes =
+                new org.apache.commons.lang3.mutable.MutableObject<>();
+        org.apache.commons.lang3.mutable.MutableObject<TrackTargetingBlockItem.OverlapResult> negRes =
+                new org.apache.commons.lang3.mutable.MutableObject<>();
+        TrackTargetingBlockItem.withGraphLocation(level, trackPos, true, null, TransponderEdgePoint.TYPE, (r, l) -> posRes.setValue(r));
+        TrackTargetingBlockItem.withGraphLocation(level, trackPos, false, null, TransponderEdgePoint.TYPE, (r, l) -> negRes.setValue(r));
+        sb.append(" overlap(pos=").append(posRes.getValue()).append(",neg=").append(negRes.getValue()).append(")");
+
+        BlockPos fwdPos = trackPos.offset(0, 0, 2);
+        BlockPos revPos = trackPos.offset(0, 0, -2);
+        if (level.getBlockEntity(fwdPos) instanceof TransponderBlockEntity tbe) {
+            TransponderEdgePoint ep = tbe.edgePoint.getEdgePoint();
+            sb.append(" fwdBe=").append(fwdPos.toShortString())
+                    .append("[overlay=").append(tbe.getOverlayState())
+                    .append(",mode=").append(tbe.getMode().wireName())
+                    .append(",param=").append(tbe.getParamValue())
+                    .append(",epId=").append(ep != null && ep.id != null ? ep.id.toString().substring(0, 8) : "null")
+                    .append(",dual=").append(ep != null && ep.isDual())
+                    .append("]");
+        }
+        if (level.getBlockEntity(revPos) instanceof TransponderBlockEntity tbe) {
+            TransponderEdgePoint ep = tbe.edgePoint.getEdgePoint();
+            sb.append(" revBe=").append(revPos.toShortString())
+                    .append("[overlay=").append(tbe.getOverlayState())
+                    .append(",mode=").append(tbe.getMode().wireName())
+                    .append(",param=").append(tbe.getParamValue())
+                    .append(",epId=").append(ep != null && ep.id != null ? ep.id.toString().substring(0, 8) : "null")
+                    .append(",dual=").append(ep != null && ep.isDual())
+                    .append("]");
+        }
+        src.sendSuccess(() -> Component.literal(sb.toString()), false);
         return 1;
     }
 

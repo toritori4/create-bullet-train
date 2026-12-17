@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
@@ -174,6 +175,89 @@ public final class CantTrackGeometry {
             prevTheta = theta;
         }
         return out;
+    }
+
+    /**
+     * Computes a canted on-track overlay transform for a specific {@code BezierConnection} segment, using
+     * the exact same inner-rail lift and banked-normal math as {@link #buildCantedSegments}.
+     *
+     * <p>Returns {@code null} when the curve has no active cant (so callers can fall back cleanly to
+     * Create's native {@code ITrackBlock#prepareTrackOverlay}).
+     *
+     * <p>Sign invariant: {@code bankedNormal} is computed identically to {@link HighSpeedTrackVisual} for both
+     * left and right curves, and the 180-degree flip for {@link Direction.AxisDirection#NEGATIVE} is applied
+     * <em>around the banked surface normal</em> (+Y in the canted tie frame), so the plate remains strictly
+     * coplanar with the banked sleepers for all (curve-hand x travel-direction) combinations.
+     */
+    @Nullable
+    public static CantedOverlayPose computeCantedCurveOverlayPose(
+            ResourceKey<Level> dimension,
+            BezierConnection bc,
+            int targetSegmentIndex,
+            Direction.AxisDirection targetDirection
+    ) {
+        if (dimension == null || bc == null) {
+            return null;
+        }
+        TrackEdgeKey key = TrackEdgeKey.fromBezier(dimension, bc);
+        CantEdgeConfig cfg = ClientTrackCantCache.get(key);
+        if (cfg == null) {
+            return null;
+        }
+        boolean isCanon = TrackEdgeKey.isBezierCanonicalDirection(dimension, bc);
+        int segCount = Math.max(1, bc.getSegmentCount());
+        double edgeLen = Math.max(1.0e-3, bc.getLength());
+        int desiredIdx = Mth.clamp(targetSegmentIndex + 1, 1, segCount);
+
+        double desiredFrac = Mth.clamp((double) desiredIdx / segCount, 0.0, 1.0);
+        double desiredTheta = cfg.evaluateDirectedCantRad(isCanon, desiredFrac * edgeLen);
+        if (Math.abs(desiredTheta) <= 1.0e-4) {
+            return null;
+        }
+
+        Vec3 prevLifted = null;
+        for (BezierConnection.Segment seg : bc) {
+            int idx = seg.index;
+            double frac = Mth.clamp((double) idx / segCount, 0.0, 1.0);
+            double theta = cfg.evaluateDirectedCantRad(isCanon, frac * edgeLen);
+            Vec3 upNormal = seg.faceNormal != null && seg.faceNormal.lengthSqr() > 1.0e-6
+                    ? seg.faceNormal.normalize()
+                    : new Vec3(0.0, 1.0, 0.0);
+            Vec3 latNormal = seg.normal != null && seg.normal.lengthSqr() > 1.0e-6
+                    ? seg.normal.normalize()
+                    : new Vec3(1.0, 0.0, 0.0);
+            double lift = CantMath.innerRailLiftBlocks(theta);
+            Vec3 liftedCenter = seg.position.add(upNormal.scale(lift));
+
+            if (idx == desiredIdx && prevLifted != null) {
+                Vec3 diff = liftedCenter.subtract(prevLifted);
+                if (diff.lengthSqr() < 1.0e-9) {
+                    return null;
+                }
+                Vec3 bankedNormal = latNormal.scale(Math.cos(theta)).add(upNormal.scale(Math.sin(theta))).normalize();
+                Vec3 angles = TrackRenderer.getModelAngles(bankedNormal, diff);
+
+                PoseStack stack = new PoseStack();
+                var msr = TransformStack.of(stack);
+                msr.translate(liftedCenter)
+                        .rotateY((float) angles.y)
+                        .rotateX((float) angles.x)
+                        .rotateZ((float) angles.z);
+                if (targetDirection == Direction.AxisDirection.NEGATIVE) {
+                    msr.rotateY((float) Math.PI);
+                }
+                // Tie top sits at liftedCenter.y (~ -0.004); shifting plate y=[1..3]px by -0.125 places bottom at -1px and top at +1px above tie (zero z-fighting)
+                msr.translate(-0.5f, -0.125f, -0.5f);
+
+                BlockPos lightPos = bc.bePositions.getFirst().offset(BlockPos.containing(seg.position));
+                return new CantedOverlayPose(stack.last(), lightPos);
+            }
+            prevLifted = liftedCenter;
+        }
+        return null;
+    }
+
+    public record CantedOverlayPose(PoseStack.Pose pose, BlockPos lightPos) {
     }
 
     /**

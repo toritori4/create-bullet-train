@@ -98,6 +98,7 @@ public final class AtcController {
         int lastTransponderRedstone;
         @Nullable
         UUID lastCrossedTransponderId;
+        boolean lastCrossedSideFront;
         long lastCrossedTick = Long.MIN_VALUE;
     }
 
@@ -224,15 +225,14 @@ public final class AtcController {
                     }
 
                     if (pt instanceof TransponderEdgePoint tep) {
-                        if (tep.isBidirectional() || tep.isPrimary(rawEdge.node2)) {
-                            if (tep.getMode() == TransponderMode.TSR && tep.getParamValue() > 0.0) {
-                                double targetV = tep.getParamValue();
-                                double effD = Math.max(0.0, distAhead - 4.0);
-                                double vPat = Math.sqrt(targetV * targetV + 2.0 * baseServiceDecel * effD);
-                                if (vPat < atcLimit) {
-                                    atcLimit = vPat;
-                                    limitReason = "tsr_approach";
-                                }
+                        TransponderEdgePoint.SideData side = tep.getSideForTravel(rawEdge.node2);
+                        if (side != null && side.mode == TransponderMode.TSR && side.paramValue > 0.0) {
+                            double targetV = side.paramValue;
+                            double effD = Math.max(0.0, distAhead - 4.0);
+                            double vPat = Math.sqrt(targetV * targetV + 2.0 * baseServiceDecel * effD);
+                            if (vPat < atcLimit) {
+                                atcLimit = vPat;
+                                limitReason = "tsr_approach";
                             }
                         }
                     } else if (pt instanceof GlobalStation gs) {
@@ -386,27 +386,32 @@ public final class AtcController {
             if (!(pt instanceof TransponderEdgePoint tep)) {
                 continue;
             }
-            if (!tep.isBidirectional() && !tep.isPrimary(edge.node2)) {
+            boolean travelFront = tep.isPrimary(edge.node2);
+            TransponderEdgePoint.SideData side = tep.getSideForTravel(edge.node2);
+            if (side == null) {
                 continue;
             }
             double loc = tep.getLocationOn(edge);
             if (loc < sMin - 1.0e-4 || loc > sMax + 1.0e-4) {
                 continue;
             }
-            if (tep.id != null && tep.id.equals(st.lastCrossedTransponderId) && (obsTick - st.lastCrossedTick) <= 2L) {
+            if (tep.id != null && tep.id.equals(st.lastCrossedTransponderId)
+                    && st.lastCrossedSideFront == travelFront
+                    && (obsTick - st.lastCrossedTick) <= 2L) {
                 continue;
             }
 
-            int sig = tep.sampleLiveRedstoneSignal(level);
+            int sig = side.sampleLiveRedstoneSignal(level);
             st.transponderPassCount++;
-            st.lastTransponderMode = tep.getMode().wireName();
+            st.lastTransponderMode = side.mode.wireName();
             st.lastTransponderRedstone = sig;
             st.lastCrossedTransponderId = tep.id;
+            st.lastCrossedSideFront = travelFront;
             st.lastCrossedTick = obsTick;
 
-            switch (tep.getMode()) {
+            switch (side.mode) {
                 case TSR -> {
-                    double lim = tep.getParamValue();
+                    double lim = side.paramValue;
                     if (lim <= 0.0) {
                         st.activeTsrBps = Double.POSITIVE_INFINITY;
                     } else {
@@ -414,14 +419,14 @@ public final class AtcController {
                     }
                 }
                 case DEAD_SECTION_NOTICE -> {
-                    st.deadSectionNoticeRemainingB = Math.max(40.0, tep.getParamValue() > 0.0 ? tep.getParamValue() : 150.0);
+                    st.deadSectionNoticeRemainingB = Math.max(40.0, side.paramValue > 0.0 ? side.paramValue : 150.0);
                 }
                 case ATO_STOP_PASS -> {
                     // Redstone > 0 -> PASS next station; Redstone == 0 -> STOP at next station
                     st.atoPassNextStation = sig > 0;
                 }
                 case GRADE_WARNING -> {
-                    st.gradeWarningPct = Math.max(0.0, tep.getParamValue());
+                    st.gradeWarningPct = Math.max(0.0, side.paramValue);
                     st.gradeWarningRemainingB = 200.0;
                 }
             }
