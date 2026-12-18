@@ -207,11 +207,21 @@ public final class CatenaryStringerManager {
         if (stack.isEmpty()) {
             return;
         }
-        CatenaryStringerState next = CatenaryStringerItem.getState(stack).withSettings(conn, sup, heightOffset);
+        CatenaryStringerState prev = CatenaryStringerItem.getState(stack);
+        CatenaryStringerState next = prev.withSettings(conn, sup, heightOffset);
         CatenaryStringerItem.setState(stack, next);
         if (next.hasPreviewPair()) {
             recomputeAndSyncPreview(player, level, next);
         }
+        CatenaryStringerState.WireHeightPreset preset = next.heightPreset();
+        player.displayClientMessage(
+                Component.translatable(
+                        "message.bullet_train.stringer.height_changed",
+                        preset.formattedMeters(),
+                        Component.translatable(preset.styleTranslationKey())
+                ).withStyle(ChatFormatting.AQUA),
+                true
+        );
     }
 
     public static CatenaryDeploymentService.UndoResult handleUndo(ServerPlayer player, ServerLevel level) {

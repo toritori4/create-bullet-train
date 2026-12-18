@@ -141,9 +141,11 @@ public class CatenaryStringerItem extends Item {
                 "tooltip.bullet_train.stringer.support",
                 Component.translatable("gui.bullet_train.stringer.sup." + state.supportMode().getSerializedName())
         ).withStyle(ChatFormatting.GRAY));
+        CatenaryStringerState.WireHeightPreset preset = state.heightPreset();
         tooltipComponents.add(Component.translatable(
                 "tooltip.bullet_train.stringer.height",
-                "+" + state.wireHeightOffset()
+                preset.formattedMeters(),
+                Component.translatable(preset.styleTranslationKey())
         ).withStyle(ChatFormatting.GRAY));
         state.startAnchor().ifPresent(start -> tooltipComponents.add(Component.translatable(
                 "tooltip.bullet_train.stringer.start",

@@ -25,9 +25,102 @@ public record CatenaryStringerState(
         Optional<AnchorSelection> startAnchor,
         Optional<AnchorSelection> endAnchor
 ) {
-    public static final int MIN_WIRE_HEIGHT = 5;
-    public static final int DEFAULT_WIRE_HEIGHT = 6;
-    public static final int MAX_WIRE_HEIGHT = 7;
+    public static final int MIN_WIRE_HEIGHT = 503;
+    public static final int DEFAULT_WIRE_HEIGHT = 638;
+    public static final int MAX_WIRE_HEIGHT = 738;
+
+    /**
+     * Exact CEE 1.1.4 {@code CatenaryHolderBlock} real wire-node height presets (Stage 3D-2 Pre-Polish §5, Option A).
+     *
+     * <p>Combines integer holder placement height with CEE's {@code Style.LOW (+0.03125 b)} and
+     * {@code Style.STANDARD (+1.375 b)} wire nodes across the {@code +5.03 b .. +7.38 b} band aligned
+     * with {@code SweepPantographSensor} and 2-link analytical IK pantograph tracking.
+     * Legacy integer values {@code 5 / 6 / 7} decode transparently to {@code +5.38 / +6.38 / +7.38 b}.
+     */
+    public enum WireHeightPreset {
+        H503_LOW(503, 5, true, 5.03125, "+5.03", "gui.bullet_train.stringer.style.low"),
+        H538_STD(538, 4, false, 5.375, "+5.38", "gui.bullet_train.stringer.style.standard"),
+        H603_LOW(603, 6, true, 6.03125, "+6.03", "gui.bullet_train.stringer.style.low"),
+        H638_STD(638, 5, false, 6.375, "+6.38", "gui.bullet_train.stringer.style.standard"),
+        H703_LOW(703, 7, true, 7.03125, "+7.03", "gui.bullet_train.stringer.style.low"),
+        H738_STD(738, 6, false, 7.375, "+7.38", "gui.bullet_train.stringer.style.standard");
+
+        private final int encodedValue;
+        private final int holderBlockYOffset;
+        private final boolean lowStyle;
+        private final double wireHeightBlocks;
+        private final String formattedMeters;
+        private final String styleTranslationKey;
+
+        WireHeightPreset(
+                int encodedValue,
+                int holderBlockYOffset,
+                boolean lowStyle,
+                double wireHeightBlocks,
+                String formattedMeters,
+                String styleTranslationKey
+        ) {
+            this.encodedValue = encodedValue;
+            this.holderBlockYOffset = holderBlockYOffset;
+            this.lowStyle = lowStyle;
+            this.wireHeightBlocks = wireHeightBlocks;
+            this.formattedMeters = formattedMeters;
+            this.styleTranslationKey = styleTranslationKey;
+        }
+
+        public int encodedValue() {
+            return encodedValue;
+        }
+
+        public int holderBlockYOffset() {
+            return holderBlockYOffset;
+        }
+
+        public boolean isLowStyle() {
+            return lowStyle;
+        }
+
+        public double wireHeightBlocks() {
+            return wireHeightBlocks;
+        }
+
+        public String formattedMeters() {
+            return formattedMeters;
+        }
+
+        public String styleTranslationKey() {
+            return styleTranslationKey;
+        }
+
+        public WireHeightPreset step(int delta) {
+            WireHeightPreset[] all = values();
+            int nextIdx = Mth.clamp(this.ordinal() + delta, 0, all.length - 1);
+            return all[nextIdx];
+        }
+
+        public static WireHeightPreset fromEncoded(int raw) {
+            // Legacy Stage 3B integer values (5, 6, 7) -> matching Standard heights
+            if (raw <= 5) {
+                return H538_STD;
+            }
+            if (raw == 6) {
+                return H638_STD;
+            }
+            if (raw == 7) {
+                return H738_STD;
+            }
+            WireHeightPreset best = H638_STD;
+            int bestDiff = Integer.MAX_VALUE;
+            for (WireHeightPreset p : values()) {
+                int diff = Math.abs(p.encodedValue - raw);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    best = p;
+                }
+            }
+            return best;
+        }
+    }
 
     public static final CatenaryStringerState DEFAULT = new CatenaryStringerState(
             ConnectionMode.NORMAL,
@@ -44,13 +137,17 @@ public record CatenaryStringerState(
         if (supportMode == null) {
             supportMode = SupportMode.AUTO_TUNNEL;
         }
-        wireHeightOffset = Mth.clamp(wireHeightOffset, MIN_WIRE_HEIGHT, MAX_WIRE_HEIGHT);
+        wireHeightOffset = WireHeightPreset.fromEncoded(wireHeightOffset).encodedValue();
         if (startAnchor == null) {
             startAnchor = Optional.empty();
         }
         if (endAnchor == null) {
             endAnchor = Optional.empty();
         }
+    }
+
+    public WireHeightPreset heightPreset() {
+        return WireHeightPreset.fromEncoded(wireHeightOffset);
     }
 
     public enum ConnectionMode implements StringRepresentable {

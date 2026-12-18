@@ -1,6 +1,8 @@
 package com.example.bullettrain.client;
 
 import com.example.bullettrain.client.gui.CantConfigScreen;
+import com.example.bullettrain.item.CatenaryStringerItem;
+import com.example.bullettrain.item.CatenaryStringerState;
 import com.example.bullettrain.network.CatenaryStringerActionPayload;
 import com.example.bullettrain.network.ClientCarriageVisualCache;
 import com.example.bullettrain.network.ClientCatenaryPreviewCache;
@@ -50,6 +52,7 @@ public final class ClientTrackInteractionHandler {
             return;
         }
         NeoForge.EVENT_BUS.addListener(ClientTrackInteractionHandler::onInteractionInput);
+        NeoForge.EVENT_BUS.addListener(ClientTrackInteractionHandler::onMouseScroll);
         NeoForge.EVENT_BUS.addListener(ClientTrackInteractionHandler::onClientLogout);
         ClientTrackCantCache.setUpdateListener(ClientTrackInteractionHandler::onTrackCantSynced);
         registered = true;
@@ -133,6 +136,35 @@ public final class ClientTrackInteractionHandler {
         event.setCanceled(true);
         event.setSwingHand(true);
         openCantConfig(level, tbe.getBlockPos(), bc);
+    }
+
+    private static void onMouseScroll(InputEvent.MouseScrollingEvent event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.screen != null) {
+            return;
+        }
+        LocalPlayer player = mc.player;
+        if (player == null || !player.isShiftKeyDown()) {
+            return;
+        }
+        if (!player.getMainHandItem().is(ModItems.CATENARY_STRINGER.get())) {
+            return;
+        }
+        double scrollY = event.getScrollDeltaY();
+        int step = scrollY > 0.0 ? 1 : (scrollY < 0.0 ? -1 : 0);
+        if (step == 0) {
+            return;
+        }
+        event.setCanceled(true);
+        CatenaryStringerState state = CatenaryStringerItem.getState(player.getMainHandItem());
+        CatenaryStringerState.WireHeightPreset nextPreset = state.heightPreset().step(step);
+        ModNetworking.sendCatenaryStringerActionToServer(
+                CatenaryStringerActionPayload.updateSettings(
+                        state.connectionMode(),
+                        state.supportMode(),
+                        nextPreset.encodedValue()
+                )
+        );
     }
 
     private static void onTrackCantSynced(Set<TrackEdgeKey> updatedKeys) {

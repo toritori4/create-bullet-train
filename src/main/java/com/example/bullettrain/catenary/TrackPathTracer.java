@@ -320,7 +320,7 @@ public final class TrackPathTracer {
             minSpan = 0.0;
         }
 
-        double[] chordErrs = measureMaxChordErrors(samples, holders, spans);
+        double[] chordErrs = measureMaxChordErrors(samples, holders, spans, wireHeightOffset);
         int tunnelCount = 0;
         int outdoorCount = 0;
         for (PlannedHolder h : holders) {
@@ -911,7 +911,8 @@ public final class TrackPathTracer {
         Vec3 wa = a.wireWorldPos();
         Vec3 wb = b.wireWorldPos();
         double spanLen = wa.distanceTo(wb);
-        double[] errs = computeSpanChordErrors(samples, a.s(), b.s(), wa, wb);
+        double targetHeight = CatenaryStringerState.WireHeightPreset.fromEncoded(wireHeightOffset).wireHeightBlocks();
+        double[] errs = computeSpanChordErrors(samples, a.s(), b.s(), wa, wb, targetHeight);
         // Only trigger vertical bisection if vertical deviation approaches pantograph reach (1.90 b)
         // OR if neither endpoint is a pre-existing reused holder (whose fixed Y may sit at trackY+6 -> wire +7.375 b).
         double vertTrigger = (a.reuseExisting() || b.reuseExisting()) ? 1.90 : maxVertErr;
@@ -941,7 +942,8 @@ public final class TrackPathTracer {
     ) {
         PathSample sample = sampleAtS(samples, s);
         Vec3 rail = sample.railPos();
-        double targetWireY = rail.y + wireHeightOffset;
+        CatenaryStringerState.WireHeightPreset heightPreset = CatenaryStringerState.WireHeightPreset.fromEncoded(wireHeightOffset);
+        double targetWireY = rail.y + heightPreset.wireHeightBlocks();
 
         if (preferredReusePos != null) {
             BlockState existingState = level.getBlockState(preferredReusePos);
@@ -980,24 +982,24 @@ public final class TrackPathTracer {
             style = CatenaryHolderBlock.Style.LOW;
             int desiredLowY = Math.min(ceilingY - 1, (int) Math.round(targetWireY));
             hy = Mth.clamp(desiredLowY, minAllowedLowY, maxAllowedLowY);
+        } else if (heightPreset.isLowStyle()) {
+            // Explicit LOW preset (+5.03 / +6.03 / +7.03 b)
+            style = CatenaryHolderBlock.Style.LOW;
+            hy = Mth.floor(rail.y) + heightPreset.holderBlockYOffset();
         } else {
-            // Style.STANDARD (node Y = holderY + 1.375): compensate -1.375 so H=6 -> trackY+5 (wire +6.375), H=7 -> trackY+6 (wire +7.375 <= 7.5)
+            // Explicit STANDARD preset (+5.38 / +6.38 / +7.38 b)
             style = CatenaryHolderBlock.Style.STANDARD;
-            int desiredStdY = (int) Math.round(targetWireY - STANDARD_NODE_Y_OFFSET);
-            int minStdY = Mth.floor(rail.y) + 4;
-            int maxStdY = Mth.floor(rail.y) + 6;
-            hy = Mth.clamp(desiredStdY, minStdY, maxStdY);
+            hy = Mth.floor(rail.y) + heightPreset.holderBlockYOffset();
         }
 
         BlockPos candidatePos = new BlockPos(hx, hy, hz);
-        // Check exact candidate Y, and +/-1 Y so existing holders at railY+5 or railY+6 are seamlessly reused
-        int[] dyChecks = {0, 1, -1};
-        for (int dy : dyChecks) {
-            BlockPos probe = candidatePos.offset(0, dy, 0);
-            BlockState existing = level.getBlockState(probe);
-            if (existing.getBlock() instanceof CatenaryHolderBlock) {
-                CatenaryHolderBlock.Style st = existing.getValue(CatenaryHolderBlock.STYLE);
-                return new PlannedHolder(s, probe, st, true, inTunnel || st.isLow(), rail, sample.tangent());
+        // Reuse existing holder ONLY when at the exact target Y and matching low/standard style
+        // so player-selected height presets deploy at the exact requested height.
+        BlockState exactExisting = level.getBlockState(candidatePos);
+        if (exactExisting.getBlock() instanceof CatenaryHolderBlock) {
+            CatenaryHolderBlock.Style st = exactExisting.getValue(CatenaryHolderBlock.STYLE);
+            if (st.isLow() == style.isLow()) {
+                return new PlannedHolder(s, candidatePos, st, true, inTunnel || st.isLow(), rail, sample.tangent());
             }
         }
 
@@ -1061,9 +1063,9 @@ public final class TrackPathTracer {
             double startS,
             double endS,
             Vec3 wa,
-            Vec3 wb
+            Vec3 wb,
+            double targetWireHeight
     ) {
-        double pantoHeight = Phase0bConfig.pantoHeightAboveRailM();
         double abX = wb.x - wa.x;
         double abY = wb.y - wa.y;
         double abZ = wb.z - wa.z;
@@ -1076,13 +1078,13 @@ public final class TrackPathTracer {
                 continue;
             }
             Vec3 rail = ps.railPos();
-            double pantoY = rail.y + pantoHeight;
+            double expectedWireY = rail.y + targetWireHeight;
             double t;
             if (abLenSqr <= 1.0e-9) {
                 t = 0.5;
             } else {
                 t = Mth.clamp(
-                        ((rail.x - wa.x) * abX + (pantoY - wa.y) * abY + (rail.z - wa.z) * abZ) / abLenSqr,
+                        ((rail.x - wa.x) * abX + (expectedWireY - wa.y) * abY + (rail.z - wa.z) * abZ) / abLenSqr,
                         0.0, 1.0
                 );
             }
@@ -1090,7 +1092,7 @@ public final class TrackPathTracer {
             double qy = wa.y + abY * t;
             double qz = wa.z + abZ * t;
             double hErr = Math.hypot(rail.x - qx, rail.z - qz);
-            double vErr = Math.abs(pantoY - qy);
+            double vErr = Math.abs(expectedWireY - qy);
             if (hErr > maxH) {
                 maxH = hErr;
             }
@@ -1104,8 +1106,10 @@ public final class TrackPathTracer {
     private static double[] measureMaxChordErrors(
             List<PathSample> samples,
             List<PlannedHolder> holders,
-            List<SpanPair> spans
+            List<SpanPair> spans,
+            int wireHeightOffset
     ) {
+        double targetHeight = CatenaryStringerState.WireHeightPreset.fromEncoded(wireHeightOffset).wireHeightBlocks();
         Map<BlockPos, PlannedHolder> byPos = new HashMap<>(holders.size() * 2);
         for (PlannedHolder h : holders) {
             byPos.putIfAbsent(h.pos(), h);
@@ -1120,7 +1124,7 @@ public final class TrackPathTracer {
             }
             double sLo = Math.min(ha.s(), hb.s());
             double sHi = Math.max(ha.s(), hb.s());
-            double[] errs = computeSpanChordErrors(samples, sLo, sHi, sp.wireA(), sp.wireB());
+            double[] errs = computeSpanChordErrors(samples, sLo, sHi, sp.wireA(), sp.wireB(), targetHeight);
             maxH = Math.max(maxH, errs[0]);
             maxV = Math.max(maxV, errs[1]);
         }

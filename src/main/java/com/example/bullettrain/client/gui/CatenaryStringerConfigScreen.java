@@ -7,8 +7,8 @@ import com.example.bullettrain.network.ModNetworking;
 import com.simibubi.create.foundation.gui.AllIcons;
 import com.simibubi.create.foundation.gui.widget.IconButton;
 import com.simibubi.create.foundation.gui.widget.Label;
-import com.simibubi.create.foundation.gui.widget.ScrollInput;
 import com.simibubi.create.foundation.gui.widget.SelectionScrollInput;
+import java.util.ArrayList;
 import java.util.List;
 import net.createmod.catnip.gui.AbstractSimiScreen;
 import net.minecraft.client.gui.GuiGraphics;
@@ -86,15 +86,23 @@ public final class CatenaryStringerConfigScreen extends AbstractSimiScreen {
         addRenderableWidget(supScroll);
         addRenderableWidget(supLabel);
 
-        // 3. Target Wire Height (+5 .. +7 blocks)
+        // 3. Target Wire Height (6 real CEE node height presets: +5.03 b LOW .. +7.38 b STD)
         heightLabel = new Label(x + 114, y + 84, Component.empty()).withShadow();
-        ScrollInput heightScroll = new ScrollInput(x + 108, y + 78, 126, 18)
-                .withRange(CatenaryStringerState.MIN_WIRE_HEIGHT, CatenaryStringerState.MAX_WIRE_HEIGHT + 1)
+        CatenaryStringerState.WireHeightPreset[] presets = CatenaryStringerState.WireHeightPreset.values();
+        List<Component> heightOptions = new ArrayList<>(presets.length);
+        for (CatenaryStringerState.WireHeightPreset preset : presets) {
+            heightOptions.add(Component.translatable(
+                    "gui.bullet_train.stringer.height.option",
+                    preset.formattedMeters(),
+                    Component.translatable(preset.styleTranslationKey())
+            ));
+        }
+        SelectionScrollInput heightScroll = (SelectionScrollInput) new SelectionScrollInput(x + 108, y + 78, 126, 18)
+                .forOptions(heightOptions)
                 .titled(Component.translatable("gui.bullet_train.stringer.height.title"))
-                .format(v -> Component.literal("+" + v + " b"))
                 .writingTo(heightLabel)
-                .calling(v -> this.wireHeightOffset = v)
-                .setState(this.wireHeightOffset);
+                .calling(idx -> this.wireHeightOffset = presets[idx].encodedValue())
+                .setState(CatenaryStringerState.WireHeightPreset.fromEncoded(this.wireHeightOffset).ordinal());
         heightScroll.onChanged();
         addRenderableWidget(heightScroll);
         addRenderableWidget(heightLabel);
