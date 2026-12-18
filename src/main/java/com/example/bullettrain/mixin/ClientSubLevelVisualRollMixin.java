@@ -7,6 +7,7 @@ import dev.ryanhcode.sable.companion.math.Pose3dc;
 import dev.ryanhcode.sable.sublevel.ClientSubLevel;
 import java.util.UUID;
 import org.joml.Quaterniond;
+import org.joml.Vector3d;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -18,6 +19,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * Single approved client-only Mixin (Phase 1 Stage 1B, Probe Report §3.2):
  * injects visual cant + tilting roll and inner-rail pivot lift into {@link ClientSubLevel#renderPose(float)}
  * strictly on the recompute return path ({@code ordinal = 1}, never on the cache-hit early return {@code ordinal = 0}).
+ *
+ * <p>Pivots the roll strictly around the bogey wheel-tread rail-head centerline
+ * ({@code bogeyY - 0.8125 = trackY + 0.1875}) rather than Sable's elevated center-of-mass {@code rotationPoint()},
+ * eliminating outward wheel slip and vertical wheel float on canted/tilting curves.
  *
  * <p>NEVER touches {@code ServerSubLevel}, {@code logicalPose()}, Rapier3D physics, or horizontal pantograph
  * sweep coordinates.
@@ -56,6 +61,8 @@ public abstract class ClientSubLevelVisualRollMixin {
             rollQuat.fromAxisAngleRad(state.worldFwdX, 0.0, state.worldFwdZ, totalRollRad);
         }
 
+        Vector3d pivotLocal = ClientVisualRollTracker.resolveRailHeadPivotLocal(self, this.renderPose);
+
         if (state.physicalRollApplied) {
             // Stage 3C Double-Roll Guard: when experimental_physical_roll is active, Sable's synced
             // ServerSubLevel logicalPose ALREADY includes the physical roll and inner-rail lift.
@@ -66,9 +73,22 @@ public abstract class ClientSubLevelVisualRollMixin {
             }
         } else {
             if (Math.abs(totalRollRad) > 1.0e-5f) {
+                // Pivot roll strictly around the bogey wheel-tread rail-head centerline rather than Sable's
+                // elevated center-of-mass rotationPoint:
+                //   pos' = pos + (r_pivot - rollQuat * r_pivot) + (0, liftY, 0)
+                // Guarantees 0.000 b lateral slip and 0.000 b spurious vertical drift at the rail head!
+                Vector3d basePos = new Vector3d(this.renderPose.position());
+                Vector3d pivotWorldBefore = this.renderPose.transformPosition(new Vector3d(pivotLocal));
+                Vector3d rPivot = pivotWorldBefore.sub(basePos);
+                Vector3d rPivotRotated = rollQuat.transform(new Vector3d(rPivot));
+
                 rollQuat.mul(this.renderPose.orientation(), this.renderPose.orientation());
-            }
-            if (Math.abs(liftY) > 1.0e-5f) {
+                this.renderPose.position().add(
+                        rPivot.x - rPivotRotated.x,
+                        (rPivot.y - rPivotRotated.y) + liftY,
+                        rPivot.z - rPivotRotated.z
+                );
+            } else if (Math.abs(liftY) > 1.0e-5f) {
                 this.renderPose.position().y += liftY;
             }
         }
@@ -77,6 +97,7 @@ public abstract class ClientSubLevelVisualRollMixin {
                 subId,
                 baseOrientation,
                 rollQuat,
+                pivotLocal,
                 totalRollRad,
                 cantRad,
                 tiltRad,

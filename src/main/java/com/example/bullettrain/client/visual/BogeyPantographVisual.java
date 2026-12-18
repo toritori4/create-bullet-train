@@ -155,12 +155,17 @@ public final class BogeyPantographVisual<T extends PantographBlockEntity> extend
                 Quaterniond qCounter = new Quaterniond(qBaseInv).mul(qRollInv).mul(applied.baseOrientation);
                 counterRoll.set((float) qCounter.x, (float) qCounter.y, (float) qCounter.z, (float) qCounter.w);
 
-                // Keep collector head aligned horizontally with track centerline at roof height (~3.2 blocks above rail pivot)
-                double roofHeight = 3.2;
+                // Keep collector head aligned horizontally with track centerline using exact height above rail-head pivot
+                double roofHeight = applied.hasPivotLocal
+                        ? Math.max(0.5, (this.pos.getY() + 0.5) - applied.pivotLocal.y)
+                        : 3.2;
                 double worldRightX = -applied.worldFwdZ;
                 double worldRightZ = applied.worldFwdX;
                 double shiftMag = -roofHeight * Math.sin(applied.totalRollRad);
-                var localShift = new org.joml.Vector3d(worldRightX * shiftMag, -applied.innerRailLift, worldRightZ * shiftMag);
+                double worldDy = roofHeight * (1.0 - Math.cos(applied.totalRollRad)) - applied.innerRailLift;
+                var localShift = new org.joml.Vector3d(worldRightX * shiftMag, worldDy, worldRightZ * shiftMag);
+                // Convert world displacement into the currently rolled sublevel local frame (q_render^-1 = q_base^-1 * q_roll^-1)
+                qRollInv.transform(localShift);
                 qBaseInv.transform(localShift);
                 lateralCenterFixX = (float) localShift.x;
                 liftCompY = (float) localShift.y;

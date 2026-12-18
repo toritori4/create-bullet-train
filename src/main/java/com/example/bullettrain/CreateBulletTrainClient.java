@@ -9,6 +9,8 @@ import com.example.bullettrain.client.sound.ClientVvvfSoundManager;
 import com.example.bullettrain.client.sound.VvvfSoundProfile;
 import com.example.bullettrain.client.visual.BogeyPantographRenderer;
 import com.example.bullettrain.client.visual.BogeyPantographVisual;
+import com.example.bullettrain.client.visual.BulletTrainBogeyRenderer;
+import com.example.bullettrain.client.visual.BulletTrainBogeyVisual;
 import com.example.bullettrain.client.visual.HighSpeedTrackRenderer;
 import com.example.bullettrain.client.visual.HighSpeedTrackVisual;
 import com.example.bullettrain.client.visual.ModPartialModels;
@@ -17,7 +19,6 @@ import com.example.bullettrain.config.BulletTrainClientConfig;
 import com.example.bullettrain.item.CatenaryStringerUiHook;
 import com.example.bullettrain.registry.ModBlockEntities;
 import com.example.bullettrain.track.ClientTrackUiHook;
-import com.simibubi.create.content.trains.bogey.BogeyBlockEntityRenderer;
 import dev.engine_room.flywheel.lib.visualization.SimpleBlockEntityVisualizer;
 import net.createmod.catnip.gui.ScreenOpener;
 import net.neoforged.api.distmarker.Dist;
@@ -58,6 +59,11 @@ public class CreateBulletTrainClient {
                     .skipVanillaRender(be -> true)
                     .apply();
 
+            SimpleBlockEntityVisualizer.builder(ModBlockEntities.BULLET_TRAIN_BOGEY.get())
+                    .factory(BulletTrainBogeyVisual::new)
+                    .skipVanillaRender(be -> true)
+                    .apply();
+
             SimpleBlockEntityVisualizer.builder(ModBlockEntities.BOGEY_PANTOGRAPH.get())
                     .factory(BogeyPantographVisual::new)
                     .skipVanillaRender(be -> true)
@@ -85,7 +91,7 @@ public class CreateBulletTrainClient {
 
     private void onRegisterRenderers(EntityRenderersEvent.RegisterRenderers event) {
         event.registerBlockEntityRenderer(ModBlockEntities.HIGH_SPEED_TRACK.get(), HighSpeedTrackRenderer::new);
-        event.registerBlockEntityRenderer(ModBlockEntities.BULLET_TRAIN_BOGEY.get(), BogeyBlockEntityRenderer::new);
+        event.registerBlockEntityRenderer(ModBlockEntities.BULLET_TRAIN_BOGEY.get(), BulletTrainBogeyRenderer::new);
         event.registerBlockEntityRenderer(ModBlockEntities.BOGEY_PANTOGRAPH.get(), BogeyPantographRenderer::new);
         event.registerBlockEntityRenderer(ModBlockEntities.PANTOGRAPH.get(), BogeyPantographRenderer::new);
         event.registerBlockEntityRenderer(ModBlockEntities.TRANSPONDER.get(), TransponderRenderer::new);
