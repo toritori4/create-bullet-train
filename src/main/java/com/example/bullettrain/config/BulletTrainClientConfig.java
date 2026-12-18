@@ -27,6 +27,10 @@ public final class BulletTrainClientConfig {
             .comment("Side-window pitch projection multiplier when looking sideways out of a banked carriage (0.0 = no sideways pitch shift, 0.25 = default subtle horizon tilt, 1.0 = full geometric projection).")
             .defineInRange("seated_camera_pitch_projection", 0.25, 0.0, 1.0);
 
+    public static final ModConfigSpec.BooleanValue APPLY_CAMERA_ROLL_WHILE_STANDING = BUILDER
+            .comment("Apply first-person camera banking while standing/walking aboard a banked carriage without sitting in a seat (false = keep horizon level while standing, true = smoothly bank while standing).")
+            .define("apply_camera_roll_while_standing", false);
+
     static {
         BUILDER.pop();
     }
@@ -46,5 +50,9 @@ public final class BulletTrainClientConfig {
 
     public static float seatedCameraPitchProjection() {
         return SEATED_CAMERA_PITCH_PROJECTION.get().floatValue();
+    }
+
+    public static boolean applyCameraRollWhileStanding() {
+        return APPLY_CAMERA_ROLL_WHILE_STANDING.get();
     }
 }
