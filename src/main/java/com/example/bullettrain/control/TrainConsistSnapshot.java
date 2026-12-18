@@ -4,6 +4,7 @@ import com.example.bullettrain.bridge.loconautics.TrainPhysicsBridge;
 import com.example.bullettrain.config.Phase1Config;
 import com.example.bullettrain.config.Phase3Config;
 import com.example.bullettrain.rollingstock.PantographBlockEntity;
+import com.example.bullettrain.rollingstock.TractionMotorAdjacency;
 import com.example.bullettrain.rollingstock.TractionMotorBlockEntity;
 import com.lycoris.loconautics.common.sable.SubLevelBlocks;
 import com.lycoris.loconautics.trainphysics.SableTrain;
@@ -159,6 +160,7 @@ public record TrainConsistSnapshot(
             int motorCount,
             int pantographCount,
             int manualRaisedPantographCount,
+            @Nullable BlockPos primaryPantoPos,
             float motorOffsetX,
             float motorOffsetY,
             float motorOffsetZ
@@ -193,6 +195,7 @@ public record TrainConsistSnapshot(
                     1,
                     hasPantograph ? 1 : 0,
                     hasPantograph ? 1 : 0,
+                    null,
                     0.0f,
                     0.0f,
                     0.0f
@@ -380,6 +383,7 @@ public record TrainConsistSnapshot(
         double sumMz = 0.0;
         BoundingBox3ic plotBb = sub.getPlot().getBoundingBox();
         BlockPos center = sub.getPlot().getCenterBlock();
+        net.minecraft.world.level.Level subLevelWorld = sub.getLevel();
 
         for (BlockEntity be : allBes) {
             if (be == null || be.isRemoved()) {
@@ -393,6 +397,11 @@ public record TrainConsistSnapshot(
                 continue;
             }
             if (be instanceof TractionMotorBlockEntity) {
+                // Stage 3D-2 Pre-Polish §1.1 (Option A): Only traction motors directly adjacent along a bogey's
+                // longitudinal axis (matching Loconautics BearingAxleValidity) are active for M-car propulsion.
+                if (!TractionMotorAdjacency.isAdjacentMotorValid(subLevelWorld, bp)) {
+                    continue;
+                }
                 motors++;
                 sumMx += (bp.getX() + 0.5) - center.getX();
                 sumMy += (bp.getY() + 0.5) - center.getY();
@@ -574,13 +583,22 @@ public record TrainConsistSnapshot(
 
             CachedCarEquipment eq = physEquip[cIdx];
             int manualRaisedCnt;
+            BlockPos primaryPantoPos = null;
             if (virtualEquipmentActive) {
                 manualRaisedCnt = pCnt;
             } else {
                 manualRaisedCnt = 0;
                 for (PantographBlockEntity pbe : eq.pantographBes()) {
-                    if (pbe != null && !pbe.isRemoved() && pbe.isManualRaised()) {
-                        manualRaisedCnt++;
+                    if (pbe != null && !pbe.isRemoved()) {
+                        if (primaryPantoPos == null) {
+                            primaryPantoPos = pbe.getBlockPos();
+                        }
+                        if (pbe.isManualRaised()) {
+                            if (manualRaisedCnt == 0) {
+                                primaryPantoPos = pbe.getBlockPos();
+                            }
+                            manualRaisedCnt++;
+                        }
                     }
                 }
             }
@@ -600,6 +618,7 @@ public record TrainConsistSnapshot(
                     mCnt,
                     pCnt,
                     manualRaisedCnt,
+                    primaryPantoPos,
                     eq.motorOffsetX(),
                     eq.motorOffsetY(),
                     eq.motorOffsetZ()
@@ -629,6 +648,7 @@ public record TrainConsistSnapshot(
                     base.motorCount(),
                     base.pantographCount(),
                     base.manualRaisedPantographCount(),
+                    base.primaryPantoPos(),
                     base.motorOffsetX(),
                     base.motorOffsetY(),
                     base.motorOffsetZ()

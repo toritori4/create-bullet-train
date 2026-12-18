@@ -496,6 +496,7 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             SweepPantographSensor.ContactSample sample = sweepSensor.sense(
                     car.train(),
                     car.subLevel(),
+                    car.primaryPantoPos(),
                     sd,
                     feederIndex,
                     preferredFeeder,

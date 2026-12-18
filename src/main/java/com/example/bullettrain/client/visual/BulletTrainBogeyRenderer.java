@@ -1,6 +1,7 @@
 package com.example.bullettrain.client.visual;
 
 import com.example.bullettrain.rollingstock.BulletTrainBogeyBlockEntity;
+import com.example.bullettrain.rollingstock.TractionMotorAdjacency;
 import com.lycoris.loconautics.client.BogeyShaftDraw;
 import com.lycoris.loconautics.common.BogeyGroundDrop;
 import com.lycoris.loconautics.trainphysics.state.SableTrainClientRegistry;
@@ -13,7 +14,9 @@ import com.simibubi.create.foundation.blockEntity.renderer.SafeBlockEntityRender
 import dev.engine_room.flywheel.api.visualization.VisualizationManager;
 import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.sublevel.ClientSubLevel;
+import net.createmod.catnip.render.CachedBuffers;
 import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.state.BlockState;
@@ -49,6 +52,8 @@ public final class BulletTrainBogeyRenderer extends SafeBlockEntityRenderer<Bull
         boolean isTrain = clientSub != null && SableTrainClientRegistry.isTrain(clientSub.getUniqueId());
         float wheelAngle = be.getVirtualAngle(partialTicks);
 
+        boolean motorized = TractionMotorAdjacency.isBogeyMotorized(be.getLevel(), be.getBlockPos(), state);
+
         ms.pushPose();
         if (!isTrain) {
             float groundDrop = BogeyGroundDrop.of(be);
@@ -56,6 +61,9 @@ public final class BulletTrainBogeyRenderer extends SafeBlockEntityRenderer<Bull
             if (state.hasProperty(AbstractBogeyBlock.AXIS)
                     && state.getValue(AbstractBogeyBlock.AXIS) == Direction.Axis.X) {
                 ms.mulPose(Axis.YP.rotationDegrees(90.0f));
+            }
+            if (motorized) {
+                renderMotorizedHousing(state, ms, buffer, light);
             }
             be.getStyle().render(
                     bogeyBlock.getSize(),
@@ -79,6 +87,9 @@ public final class BulletTrainBogeyRenderer extends SafeBlockEntityRenderer<Bull
         BulletTrainBogeyVisual.applyAntiTiltAroundRailHead(ms, clientSub);
         ms.mulPose(frame.local());
         ms.translate(frame.sway().x, frame.sway().y, frame.sway().z);
+        if (motorized) {
+            renderMotorizedHousing(state, ms, buffer, light);
+        }
         be.getStyle().render(
                 bogeyBlock.getSize(),
                 partialTicks,
@@ -93,5 +104,19 @@ public final class BulletTrainBogeyRenderer extends SafeBlockEntityRenderer<Bull
         ms.popPose();
         BogeyWheelAnimator.frame(be);
         BogeyShaftDraw.draw(be, ms, buffer, light);
+    }
+
+    private static void renderMotorizedHousing(
+            BlockState state,
+            PoseStack ms,
+            MultiBufferSource buffer,
+            int light
+    ) {
+        ms.pushPose();
+        ms.translate(-0.5f, BulletTrainBogeyVisual.MOTOR_HOUSING_LOCAL_Y, -0.5f);
+        CachedBuffers.partial(ModPartialModels.BOGEY_MOTORIZED_HOUSING, state)
+                .light(light)
+                .renderInto(ms, buffer.getBuffer(RenderType.cutoutMipped()));
+        ms.popPose();
     }
 }

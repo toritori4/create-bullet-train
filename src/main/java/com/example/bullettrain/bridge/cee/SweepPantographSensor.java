@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import javax.annotation.Nullable;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.util.Mth;
 import net.minecraft.world.phys.Vec3;
@@ -78,7 +79,25 @@ public final class SweepPantographSensor {
             @Nullable String preferredFeederId,
             boolean isRailed
     ) {
-        Vec3 currPos = computePantographWorldPos(train, subLevel);
+        return sense(train, subLevel, null, sd, feederIndex, preferredFeederId, isRailed);
+    }
+
+    /**
+     * Evaluates catenary contact at the real roof pantograph block position {@code pantoLocalPos}
+     * (when present in the carriage {@link ServerSubLevel}) projected onto the unrolled horizontal
+     * reference frame, falling back to the bogey midpoint for virtual/legacy consists.
+     */
+    public ContactSample sense(
+            SableTrain train,
+            @Nullable ServerSubLevel subLevel,
+            @Nullable BlockPos pantoLocalPos,
+            InfrastructureSavedData sd,
+            FeederTopologyIndex feederIndex,
+            @Nullable String preferredFeederId,
+            boolean isRailed
+    ) {
+        Vec3 currPos = computePantographWorldPos(train, subLevel, pantoLocalPos);
+        double railRefY = computeRailReferenceY(train, subLevel, currPos);
         UUID trainId = train.id();
         Vec3 prevPos = previousPantoPositions.put(trainId, currPos);
         if (prevPos == null) {
@@ -207,7 +226,7 @@ public final class SweepPantographSensor {
                 candidates.size(),
                 Collections.unmodifiableSet(contactingFeeders),
                 bestWireY,
-                currPos.y - Phase0bConfig.pantoHeightAboveRailM()
+                railRefY
         );
     }
 
@@ -227,11 +246,54 @@ public final class SweepPantographSensor {
     }
 
     /**
-     * Computes horizontal bogey-reference pantograph head position {@code P_t}:
-     * midpoint of leading and trailing bogeys on the rail + vertical offset {@code panto_height_above_rail_m}.
+     * Computes horizontal-reference pantograph collector world position {@code P_t}.
+     * When a physical roof {@code pantograph} / {@code bogey_pantograph} {@code pantoLocalPos} is present,
+     * its exact horizontal (X, Z) roof position in {@code subLevel.logicalPose()} is used so freely placed
+     * roof pantographs track curves/air-sections accurately while remaining immune to visual carbody roll.
      */
-    private static Vec3 computePantographWorldPos(SableTrain train, @Nullable ServerSubLevel subLevel) {
+    private static Vec3 computePantographWorldPos(
+            SableTrain train,
+            @Nullable ServerSubLevel subLevel,
+            @Nullable BlockPos pantoLocalPos
+    ) {
         double heightOffset = Phase0bConfig.pantoHeightAboveRailM();
+        Vec3 bogeyRef = computeBogeyMidpointOnRail(train, subLevel);
+
+        if (pantoLocalPos != null && subLevel != null && !subLevel.isRemoved()) {
+            Vector3d worldPantoBase = subLevel.logicalPose().transformPosition(
+                    new Vector3d(
+                            pantoLocalPos.getX() + 0.5,
+                            pantoLocalPos.getY(),
+                            pantoLocalPos.getZ() + 0.5
+                    )
+            );
+            if (Double.isFinite(worldPantoBase.x)
+                    && Double.isFinite(worldPantoBase.y)
+                    && Double.isFinite(worldPantoBase.z)) {
+                double railY = bogeyRef != null ? bogeyRef.y : (worldPantoBase.y - 3.0);
+                // Cover both standard tall roof carriages (worldBase + 1.5 b) and low flat-deck test cars (railY + heightOffset)
+                double headY = Math.max(railY + heightOffset, worldPantoBase.y + 1.5);
+                return new Vec3(worldPantoBase.x, headY, worldPantoBase.z);
+            }
+        }
+
+        if (bogeyRef != null) {
+            return new Vec3(bogeyRef.x, bogeyRef.y + heightOffset, bogeyRef.z);
+        }
+        return Vec3.ZERO;
+    }
+
+    private static double computeRailReferenceY(
+            SableTrain train,
+            @Nullable ServerSubLevel subLevel,
+            Vec3 fallbackCurrPos
+    ) {
+        Vec3 bogeyRef = computeBogeyMidpointOnRail(train, subLevel);
+        return bogeyRef != null ? bogeyRef.y : (fallbackCurrPos.y - Phase0bConfig.pantoHeightAboveRailM());
+    }
+
+    @Nullable
+    private static Vec3 computeBogeyMidpointOnRail(SableTrain train, @Nullable ServerSubLevel subLevel) {
         SableTrain.Car car = train.car();
         if (car != null && car.carriage() != null) {
             RailCarriage carriage = car.carriage();
@@ -246,24 +308,23 @@ public final class SweepPantographSensor {
                     Vec3 pTrail = trail.getPosition(graph);
                     return new Vec3(
                             0.5 * (pLead.x + pTrail.x),
-                            0.5 * (pLead.y + pTrail.y) + heightOffset,
+                            0.5 * (pLead.y + pTrail.y),
                             0.5 * (pLead.z + pTrail.z)
                     );
                 }
                 if (leadOk) {
-                    Vec3 pLead = lead.getPosition(graph);
-                    return new Vec3(pLead.x, pLead.y + heightOffset, pLead.z);
+                    return lead.getPosition(graph);
                 }
             }
             Vector3d center = carriage.center();
             if (center != null && Double.isFinite(center.x) && Double.isFinite(center.y) && Double.isFinite(center.z)) {
-                return new Vec3(center.x, center.y + heightOffset, center.z);
+                return new Vec3(center.x, center.y, center.z);
             }
         }
         if (subLevel != null && !subLevel.isRemoved()) {
             Vector3d pos = subLevel.logicalPose().position();
-            return new Vec3(pos.x, pos.y + heightOffset, pos.z);
+            return new Vec3(pos.x, pos.y, pos.z);
         }
-        return Vec3.ZERO;
+        return null;
     }
 }

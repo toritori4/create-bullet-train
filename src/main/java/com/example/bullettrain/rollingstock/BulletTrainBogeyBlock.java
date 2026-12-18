@@ -4,7 +4,10 @@ import com.example.bullettrain.registry.ModBlockEntities;
 import com.simibubi.create.content.trains.bogey.BogeySizes;
 import com.simibubi.create.content.trains.bogey.StandardBogeyBlock;
 import com.simibubi.create.content.trains.bogey.StandardBogeyBlockEntity;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.state.BlockState;
 
 /**
  * Custom bogey block subclass for {@code High-Speed}, {@code Passive Tilting}, and {@code Active Tilting} bogeys.
@@ -23,6 +26,22 @@ public class BulletTrainBogeyBlock extends StandardBogeyBlock {
 
     public BogeyTier getBogeyTier() {
         return bogeyTier;
+    }
+
+    @Override
+    public void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean movedByPiston) {
+        super.onPlace(state, level, pos, oldState, movedByPiston);
+        if (!oldState.is(state.getBlock())) {
+            TractionMotorAdjacency.notifyStaticTopologyChanged(level, pos);
+        }
+    }
+
+    @Override
+    public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean movedByPiston) {
+        super.onRemove(state, level, pos, newState, movedByPiston);
+        if (!newState.is(state.getBlock())) {
+            TractionMotorAdjacency.notifyStaticTopologyChanged(level, pos);
+        }
     }
 
     @Override

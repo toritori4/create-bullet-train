@@ -1,6 +1,7 @@
 package com.example.bullettrain.client.visual;
 
 import com.example.bullettrain.rollingstock.BulletTrainBogeyBlockEntity;
+import com.example.bullettrain.rollingstock.TractionMotorAdjacency;
 import com.lycoris.loconautics.common.BogeyGroundDrop;
 import com.lycoris.loconautics.config.BogeyRenderConfig;
 import com.lycoris.loconautics.trainphysics.state.SableTrainClientRegistry;
@@ -15,6 +16,9 @@ import com.simibubi.create.content.trains.bogey.BogeyVisual;
 import dev.engine_room.flywheel.api.instance.Instance;
 import dev.engine_room.flywheel.api.visual.DynamicVisual;
 import dev.engine_room.flywheel.api.visualization.VisualizationContext;
+import dev.engine_room.flywheel.lib.instance.InstanceTypes;
+import dev.engine_room.flywheel.lib.instance.TransformedInstance;
+import dev.engine_room.flywheel.lib.model.Models;
 import dev.engine_room.flywheel.lib.visual.AbstractBlockEntityVisual;
 import dev.engine_room.flywheel.lib.visual.SimpleDynamicVisual;
 import dev.ryanhcode.sable.Sable;
@@ -45,12 +49,16 @@ public final class BulletTrainBogeyVisual extends AbstractBlockEntityVisual<Bull
     /** Rail-head pivot relative to bogey block center {@code (0.5, 0.5, 0.5)}: {@code -0.8125 - 0.5 = -1.3125}. */
     static final float RAIL_HEAD_PIVOT_FROM_CENTER_Y = -1.3125f;
 
+    /** Y placement of M-bogey copper/brass motor housing relative to bogey block center (sits snugly on wheelbase frame). */
+    static final float MOTOR_HOUSING_LOCAL_Y = -1.0625f;
+
     private final PoseStack poseStack = new PoseStack();
     @Nullable
     private final BogeySizes.BogeySize bogeySize;
     private BogeyStyle lastStyle;
     @Nullable
     private BogeyVisual bogey;
+    private final TransformedInstance motorizedHousing;
 
     public BulletTrainBogeyVisual(
             VisualizationContext ctx,
@@ -58,6 +66,9 @@ public final class BulletTrainBogeyVisual extends AbstractBlockEntityVisual<Bull
             float partialTick
     ) {
         super(ctx, blockEntity, partialTick);
+        this.motorizedHousing = instancerProvider()
+                .instancer(InstanceTypes.TRANSFORMED, Models.partial(ModPartialModels.BOGEY_MOTORIZED_HOUSING))
+                .createInstance();
         this.lastStyle = blockEntity.getStyle();
         if (this.blockState.getBlock() instanceof AbstractBogeyBlock<?> bogeyBlock) {
             this.bogeySize = bogeyBlock.getSize();
@@ -66,6 +77,7 @@ public final class BulletTrainBogeyVisual extends AbstractBlockEntityVisual<Bull
             updateBogey(partialTick);
         } else {
             this.bogeySize = null;
+            this.motorizedHousing.setZeroTransform().setChanged();
         }
     }
 
@@ -99,6 +111,10 @@ public final class BulletTrainBogeyVisual extends AbstractBlockEntityVisual<Bull
         ClientSubLevel clientSub = Sable.HELPER.getContainingClient(this.blockEntity);
         boolean isTrain = clientSub != null && SableTrainClientRegistry.isTrain(clientSub.getUniqueId());
 
+        boolean motorized = TractionMotorAdjacency.isBogeyMotorized(
+                this.blockEntity.getLevel(), this.blockEntity.getBlockPos(), this.blockState
+        );
+
         if (!isTrain) {
             float groundDrop = BogeyGroundDrop.of(this.blockEntity);
             if (groundDrop > 0.0f) {
@@ -108,6 +124,7 @@ public final class BulletTrainBogeyVisual extends AbstractBlockEntityVisual<Bull
                     && this.blockState.getValue(AbstractBogeyBlock.AXIS) == Direction.Axis.X) {
                 this.poseStack.mulPose(Axis.YP.rotationDegrees(90.0f));
             }
+            updateMotorizedHousingInstance(motorized);
             this.poseStack.translate(0.0f, BOGEY_VISUAL_Y_OFFSET, 0.0f);
         } else {
             BogeyRenderFrame.Frame frame = BogeyRenderFrame.of(this.blockEntity, clientSub, partialTick);
@@ -115,6 +132,7 @@ public final class BulletTrainBogeyVisual extends AbstractBlockEntityVisual<Bull
             applyAntiTiltAroundRailHead(this.poseStack, clientSub);
             this.poseStack.mulPose(frame.local());
             this.poseStack.translate(frame.sway().x, frame.sway().y, frame.sway().z);
+            updateMotorizedHousingInstance(motorized);
             this.poseStack.translate(0.0f, BOGEY_VISUAL_Y_OFFSET, 0.0f);
             BogeyWheelAnimator.frame(this.blockEntity);
         }
@@ -122,6 +140,17 @@ public final class BulletTrainBogeyVisual extends AbstractBlockEntityVisual<Bull
         CompoundTag bogeyData = this.blockEntity.getBogeyData();
         float wheelAngle = this.blockEntity.getVirtualAngle(partialTick);
         this.bogey.update(bogeyData, wheelAngle, this.poseStack);
+    }
+
+    private void updateMotorizedHousingInstance(boolean motorized) {
+        if (!motorized) {
+            this.motorizedHousing.setZeroTransform().setChanged();
+            return;
+        }
+        this.poseStack.pushPose();
+        this.poseStack.translate(-0.5f, MOTOR_HOUSING_LOCAL_Y, -0.5f);
+        this.motorizedHousing.setTransform(this.poseStack).setChanged();
+        this.poseStack.popPose();
     }
 
     /**
@@ -160,9 +189,11 @@ public final class BulletTrainBogeyVisual extends AbstractBlockEntityVisual<Bull
 
     @Override
     public void updateLight(float partialTick) {
+        int light = computePackedLight();
         if (this.bogey != null) {
-            this.bogey.updateLight(computePackedLight());
+            this.bogey.updateLight(light);
         }
+        this.motorizedHousing.light(light).setChanged();
     }
 
     @Override
@@ -171,6 +202,7 @@ public final class BulletTrainBogeyVisual extends AbstractBlockEntityVisual<Bull
             this.bogey.delete();
             this.bogey = null;
         }
+        this.motorizedHousing.delete();
     }
 
     @Override
@@ -178,5 +210,6 @@ public final class BulletTrainBogeyVisual extends AbstractBlockEntityVisual<Bull
         if (this.bogey != null) {
             this.bogey.collectCrumblingInstances(consumer);
         }
+        consumer.accept(this.motorizedHousing);
     }
 }

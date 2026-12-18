@@ -5,6 +5,7 @@ import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
@@ -13,13 +14,13 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
 
 /**
- * High-speed EMU traction motor block ({@code bullet_train:traction_motor}, Phase 3 Stage 3A §1.1).
+ * High-speed EMU traction motor block ({@code bullet_train:traction_motor}, Phase 3 Stage 3A §1.1 &amp;
+ * Stage 3D-2 Pre-Polish §1.1).
  *
- * <p>Compact {@code 1x1x1} full cube mountable underfloor or inside equipment bays on both {@code 3x3}
- * and {@code 5x5} carriage cross-sections. Presence of {@code >= 1} traction motor on a consist selects
- * {@code ELECTRIFIED_EMU} mode with MT-ratio power scaling and M-car-only 3D VVVF inverter/gear audio;
- * consists with {@code 0} traction motors run in {@code NON_ELECTRIFIED} external-drive mode.
- * Never mutates {@link BlockState} during motion.
+ * <p>Compact {@code 1x1x1} full cube mountable directly adjacent along the longitudinal axis of a bogey
+ * (matching Loconautics {@code Bearing Axle} adjacency rules). Only bogey-adjacent traction motors are
+ * active for {@code ELECTRIFIED_EMU} propulsion and M-bogey visual transformation. Never mutates
+ * {@link BlockState} during motion.
  */
 public class TractionMotorBlock extends HorizontalDirectionalBlock implements EntityBlock {
 
@@ -41,6 +42,22 @@ public class TractionMotorBlock extends HorizontalDirectionalBlock implements En
     @Override
     public BlockState getStateForPlacement(BlockPlaceContext context) {
         return this.defaultBlockState().setValue(FACING, context.getHorizontalDirection().getOpposite());
+    }
+
+    @Override
+    public void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean movedByPiston) {
+        super.onPlace(state, level, pos, oldState, movedByPiston);
+        if (!oldState.is(state.getBlock())) {
+            TractionMotorAdjacency.notifyStaticTopologyChanged(level, pos);
+        }
+    }
+
+    @Override
+    public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean movedByPiston) {
+        super.onRemove(state, level, pos, newState, movedByPiston);
+        if (!newState.is(state.getBlock())) {
+            TractionMotorAdjacency.notifyStaticTopologyChanged(level, pos);
+        }
     }
 
     @Nullable

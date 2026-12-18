@@ -11,6 +11,7 @@ import com.example.bullettrain.client.visual.BogeyPantographRenderer;
 import com.example.bullettrain.client.visual.BogeyPantographVisual;
 import com.example.bullettrain.client.visual.BulletTrainBogeyRenderer;
 import com.example.bullettrain.client.visual.BulletTrainBogeyVisual;
+import com.example.bullettrain.client.visual.BulletTrainDrivenBogeyModel;
 import com.example.bullettrain.client.visual.HighSpeedTrackRenderer;
 import com.example.bullettrain.client.visual.HighSpeedTrackVisual;
 import com.example.bullettrain.client.visual.ModPartialModels;
@@ -18,9 +19,16 @@ import com.example.bullettrain.client.visual.TransponderRenderer;
 import com.example.bullettrain.config.BulletTrainClientConfig;
 import com.example.bullettrain.item.CatenaryStringerUiHook;
 import com.example.bullettrain.registry.ModBlockEntities;
+import com.example.bullettrain.registry.ModBlocks;
 import com.example.bullettrain.track.ClientTrackUiHook;
 import dev.engine_room.flywheel.lib.visualization.SimpleBlockEntityVisualizer;
+import java.util.Map;
 import net.createmod.catnip.gui.ScreenOpener;
+import net.minecraft.client.renderer.block.BlockModelShaper;
+import net.minecraft.client.resources.model.BakedModel;
+import net.minecraft.client.resources.model.ModelResourceLocation;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -28,6 +36,7 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.neoforged.neoforge.client.event.ModelEvent;
 import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
 import net.neoforged.neoforge.client.gui.ConfigurationScreen;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
@@ -49,6 +58,7 @@ public class CreateBulletTrainClient {
         modEventBus.addListener(this::onClientSetup);
         modEventBus.addListener(this::onRegisterRenderers);
         modEventBus.addListener(this::onRegisterReloadListeners);
+        modEventBus.addListener(this::onModifyBakingResult);
         modEventBus.addListener(PantographKeyHandler::onRegisterKeyMappings);
     }
 
@@ -87,6 +97,23 @@ public class CreateBulletTrainClient {
 
     private void onRegisterReloadListeners(RegisterClientReloadListenersEvent event) {
         event.registerReloadListener(new VvvfSoundProfile.ReloadListener());
+    }
+
+    private void onModifyBakingResult(ModelEvent.ModifyBakingResult event) {
+        Map<ModelResourceLocation, BakedModel> models = event.getModels();
+        wrapBogeyBakedModel(models, ModBlocks.HIGH_SPEED_BOGEY.get());
+        wrapBogeyBakedModel(models, ModBlocks.PASSIVE_TILTING_BOGEY.get());
+        wrapBogeyBakedModel(models, ModBlocks.ACTIVE_TILTING_BOGEY.get());
+    }
+
+    private static void wrapBogeyBakedModel(Map<ModelResourceLocation, BakedModel> models, Block bogeyBlock) {
+        for (BlockState state : bogeyBlock.getStateDefinition().getPossibleStates()) {
+            ModelResourceLocation mrl = BlockModelShaper.stateToModelLocation(state);
+            BakedModel existing = models.get(mrl);
+            if (existing != null && !(existing instanceof BulletTrainDrivenBogeyModel)) {
+                models.put(mrl, new BulletTrainDrivenBogeyModel(existing));
+            }
+        }
     }
 
     private void onRegisterRenderers(EntityRenderersEvent.RegisterRenderers event) {

@@ -1,0 +1,76 @@
+{
+  "credit": "Create : Bullet Train (Stage 3D-2 Pre-Polish) - Motorized M-Bogey Dynamic Frame Housing",
+  "textures": {
+    "iron": "bullet_train:block/industrial_iron",
+    "brass": "bullet_train:block/brass_casing",
+    "copper": "bullet_train:block/copper_coil",
+    "particle": "bullet_train:block/copper_coil"
+  },
+  "elements": [
+    {
+      "name": "m_bogey_center_motor_drum",
+      "from": [2.0, 0.5, 2.0],
+      "to": [14.0, 5.2, 14.0],
+      "faces": {
+        "north": {"uv": [2, 2, 14, 7], "texture": "#copper"},
+        "east": {"uv": [2, 2, 14, 7], "texture": "#copper"},
+        "south": {"uv": [2, 2, 14, 7], "texture": "#copper"},
+        "west": {"uv": [2, 2, 14, 7], "texture": "#copper"},
+        "up": {"uv": [2, 2, 14, 14], "texture": "#iron"},
+        "down": {"uv": [2, 2, 14, 14], "texture": "#copper"}
+      }
+    },
+    {
+      "name": "m_bogey_side_accent_west",
+      "from": [-3.4, 1.0, 3.0],
+      "to": [0.4, 4.8, 13.0],
+      "faces": {
+        "north": {"uv": [0, 0, 4, 4], "texture": "#brass"},
+        "east": {"uv": [3, 1, 13, 5], "texture": "#iron"},
+        "south": {"uv": [0, 0, 4, 4], "texture": "#brass"},
+        "west": {"uv": [3, 1, 13, 5], "texture": "#copper"},
+        "up": {"uv": [0, 3, 4, 13], "texture": "#brass"},
+        "down": {"uv": [0, 3, 4, 13], "texture": "#brass"}
+      }
+    },
+    {
+      "name": "m_bogey_side_accent_east",
+      "from": [15.6, 1.0, 3.0],
+      "to": [19.4, 4.8, 13.0],
+      "faces": {
+        "north": {"uv": [0, 0, 4, 4], "texture": "#brass"},
+        "east": {"uv": [3, 1, 13, 5], "texture": "#copper"},
+        "south": {"uv": [0, 0, 4, 4], "texture": "#brass"},
+        "west": {"uv": [3, 1, 13, 5], "texture": "#iron"},
+        "up": {"uv": [0, 3, 4, 13], "texture": "#brass"},
+        "down": {"uv": [0, 3, 4, 13], "texture": "#brass"}
+      }
+    },
+    {
+      "name": "m_bogey_axle_busbar_north",
+      "from": [4.5, 1.8, -4.5],
+      "to": [11.5, 4.2, 2.0],
+      "faces": {
+        "north": {"uv": [4, 2, 12, 5], "texture": "#brass"},
+        "east": {"uv": [0, 2, 7, 5], "texture": "#copper"},
+        "south": {"uv": [4, 2, 12, 5], "texture": "#iron"},
+        "west": {"uv": [0, 2, 7, 5], "texture": "#copper"},
+        "up": {"uv": [4, 0, 12, 7], "texture": "#brass"},
+        "down": {"uv": [4, 0, 12, 7], "texture": "#copper"}
+      }
+    },
+    {
+      "name": "m_bogey_axle_busbar_south",
+      "from": [4.5, 1.8, 14.0],
+      "to": [11.5, 4.2, 20.5],
+      "faces": {
+        "north": {"uv": [4, 2, 12, 5], "texture": "#iron"},
+        "east": {"uv": [0, 2, 7, 5], "texture": "#copper"},
+        "south": {"uv": [4, 2, 12, 5], "texture": "#brass"},
+        "west": {"uv": [0, 2, 7, 5], "texture": "#copper"},
+        "up": {"uv": [4, 0, 12, 7], "texture": "#brass"},
+        "down": {"uv": [4, 0, 12, 7], "texture": "#copper"}
+      }
+    }
+  ]
+}

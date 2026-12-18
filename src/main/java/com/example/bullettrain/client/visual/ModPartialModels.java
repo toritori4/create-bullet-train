@@ -27,6 +27,10 @@ public final class ModPartialModels {
     public static final PartialModel TRANSPONDER_OVERLAY_SINGLE = block("transponder/overlay_single");
     public static final PartialModel TRANSPONDER_OVERLAY_DUAL = block("transponder/overlay_dual");
 
+    // Motorized M-Bogey visual overlays (static BakedModelWrapper top + dynamic Flywheel/BER motor housing)
+    public static final PartialModel BOGEY_MOTORIZED_TOP = block("bogey/motorized_top");
+    public static final PartialModel BOGEY_MOTORIZED_HOUSING = block("bogey/motorized_housing");
+
     private ModPartialModels() {
     }
 
