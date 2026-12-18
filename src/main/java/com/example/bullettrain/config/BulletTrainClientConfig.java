@@ -16,8 +16,8 @@ public final class BulletTrainClientConfig {
     }
 
     public static final ModConfigSpec.BooleanValue ENABLE_SEATED_CAMERA_ROLL = BUILDER
-            .comment("Enable first-person camera banking (cant + tilt roll) while seated on a moving train carriage.")
-            .define("enable_seated_camera_roll", true);
+            .comment("Enable first-person camera banking (cant + tilt roll) while seated on a moving train carriage (default false = level horizon).")
+            .define("enable_seated_camera_roll", false);
 
     public static final ModConfigSpec.DoubleValue SEATED_CAMERA_ROLL_SCALE = BUILDER
             .comment("Intensity multiplier for seated first-person camera roll (0.0 = level horizon, 0.8 = default comfort scale, 1.0 = full 1:1 carbody roll).")

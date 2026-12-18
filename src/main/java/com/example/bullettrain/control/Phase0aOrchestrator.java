@@ -107,6 +107,7 @@ public final class Phase0aOrchestrator {
     private final AtoController atoController;
     private final BlendedBrakeController blendedBrakeController;
     private final AerodynamicsModel aerodynamicsModel;
+    private final EmuManualDriveController manualDriveController;
     private final CeeCircuitBridge ceeBridge;
     private final TrainPhysicsBridge physicsBridge;
 
@@ -125,6 +126,7 @@ public final class Phase0aOrchestrator {
     private final Map<UUID, AtoController.AtoCommand> lastAtoCommands = new HashMap<>();
     private final Map<UUID, BlendedBrakeController.BlendedBrakeSnapshot> lastBlendedBrakes = new HashMap<>();
     private final Map<UUID, AerodynamicsModel.AeroSnapshot> lastAeroSnapshots = new HashMap<>();
+    private final Map<UUID, EmuManualDriveController.ManualDriveCommand> lastManualCommands = new HashMap<>();
     private final Map<UUID, RollingStockProfile> lastRollingStockProfiles = new HashMap<>();
     private final Map<UUID, SyncCarriageVisualPayload> lastSentCarVisuals = new HashMap<>();
     @Nullable
@@ -164,6 +166,7 @@ public final class Phase0aOrchestrator {
         this.atoController = new AtoController();
         this.blendedBrakeController = new BlendedBrakeController();
         this.aerodynamicsModel = new AerodynamicsModel();
+        this.manualDriveController = new EmuManualDriveController();
         this.ceeBridge = new NeoForgeCeeCircuitBridge();
         this.physicsBridge = new TrainPhysicsBridge(
                 this.envelopeController,
@@ -404,7 +407,10 @@ public final class Phase0aOrchestrator {
         lastTotalMass.put(consistId, totalMass);
 
         TrackCursor cursor = cursors.computeIfAbsent(consistId, id -> new TrackCursor());
-        double rawDriverTargetBps = physicsBridge.getRawDriverTargetSpeedBps(consistId);
+        double manualDirHintBps = manualDriveController.computeStandstillDirectionHintBps(consist, consistRelVelWorld, speedBps);
+        double rawDriverTargetBps = Math.abs(manualDirHintBps) > 0.05
+                ? manualDirHintBps
+                : physicsBridge.getRawDriverTargetSpeedBps(consistId);
         boolean allowStandstillSwitch = !preloader.isPermitFrozen(consistId) && !isAnyRecordingActive();
         cursor.updateConsist(consist, consistRelVelWorld, rawDriverTargetBps, allowStandstillSwitch);
         preferredTravelDirs.put(consistId, cursor.travelDirCopy());
@@ -680,6 +686,31 @@ public final class Phase0aOrchestrator {
             }
         }
 
+        // Stage 3D-2 Pre-Polish §4: ELECTRIFIED_EMU manual AnalogController bridge (subordinate to [1] Protection & [2] ATC).
+        // Fixes Loconautics S-key forward acceleration by driving CEE traction + 3-stage blended braking directly.
+        EmuManualDriveController.ManualDriveCommand manualCmd = manualDriveController.evaluate(
+                consist,
+                consistRelVelWorld,
+                speedBps,
+                effectiveControlLimitBps,
+                ato.atoActive(),
+                benchActive
+        );
+        lastManualCommands.put(consistId, manualCmd);
+        if (!engineProtectionOrEb && manualCmd.requestsBrake()) {
+            finalAllowedTraction = 0.0;
+            finalBrakeAccel = Math.max(finalBrakeAccel, manualCmd.serviceBrakeBps2());
+            atoDrivingTraction = false;
+            if ("manual".equals(activeControlLayer)) {
+                activeControlLayer = "manual_analog_" + manualCmd.intent().name().toLowerCase(Locale.ROOT);
+            }
+        }
+        boolean manualAnalogActive = isElectrifiedEmu && manualCmd.active();
+        boolean manualAnalogTraction = manualAnalogActive
+                && manualCmd.requestsTraction()
+                && finalAllowedTraction > 0.0
+                && finalBrakeAccel <= 0.0;
+
         double extraAeroDrag = aero.extraAeroDragAccelBps2();
         boolean nonElectrifiedMode = !isElectrifiedEmu;
         double nonElectrifiedClampLimitBps = Double.POSITIVE_INFINITY;
@@ -714,6 +745,7 @@ public final class Phase0aOrchestrator {
             boolean hasAnyPantograph = consist.totalPantographs() > 0;
             boolean hasEnergizedMotors = !Phase3Config.enabled() || activeEnergizedMotors > 0;
             boolean ceeControlEnforced = benchActive
+                    || manualAnalogActive
                     || !hasAnyPantograph
                     || phase0bTelemetryLogger.isRecording()
                     || phase1aTelemetryLogger.isRecording()
@@ -767,10 +799,11 @@ public final class Phase0aOrchestrator {
                 }
             } else if (ceeControlEnforced) {
                 if (p4a.resultValid() && !hvBreakerOpen && hasEnergizedMotors && p4a.wireVoltageV() <= Phase1Config.busOvervoltageTripV()) {
-                    if (benchActive && regenTargetW <= 0.0) {
+                    if ((benchActive || manualAnalogTraction) && regenTargetW <= 0.0) {
+                        double targetSpeedBps = benchActive ? effectiveBenchTargetBps : manualCmd.targetSpeedBps();
                         double aDrag = Phase0bConfig.universalDragCoeff() * speedBps + extraAeroDrag;
                         double aReq = Mth.clamp(
-                                aDrag + Phase0bConfig.cruiseSpeedKp() * (effectiveBenchTargetBps - speedBps),
+                                aDrag + Phase0bConfig.cruiseSpeedKp() * (targetSpeedBps - speedBps),
                                 0.0,
                                 Phase0bConfig.maxTractionAccelBps2()
                         );
@@ -783,6 +816,11 @@ public final class Phase0aOrchestrator {
                                 0.0,
                                 Phase0bConfig.maxTractionAccelBps2()
                         );
+                    } else if (manualAnalogActive) {
+                        // Mounted AnalogController coasting: keep HIGH bypass active with 0 traction so
+                        // Loconautics Transmission/BearingAxle cannot inject stray acceleration.
+                        ceePropulsionActive = true;
+                        ceeTractionAccel = 0.0;
                     }
                 } else {
                     // Invalid / HV breaker OPEN / disconnected / no energized motors / TTL-expired / gen-mismatched / bridging -> ZERO traction guaranteed
@@ -1221,7 +1259,7 @@ public final class Phase0aOrchestrator {
                     && !p4a.bridgingDetected()
                     && !p4a.ttlExpired()) {
                 effectiveRegenW = desiredRegenW;
-            } else if ((benchActive || atoDrivingTraction)
+            } else if ((benchActive || atoDrivingTraction || manualAnalogTraction)
                     && finalAllowedTraction > 0.0
                     && finalBrakeAccel <= 0.0
                     && hvAllowsLoad
@@ -1231,10 +1269,11 @@ public final class Phase0aOrchestrator {
                     && !p4a.ttlExpired()
                     && !(p4a.resultGen() == consistStep15.circuitGen() && p4a.underVoltage())) {
                 double aDrag = Phase0bConfig.universalDragCoeff() * speedBps + extraAeroDrag;
+                double cmdTargetBps = benchActive ? effectiveBenchTargetBps : manualCmd.targetSpeedBps();
                 double aReq = atoDrivingTraction
                         ? Mth.clamp(ato.commandedTractionAccelBps2() + extraAeroDrag, 0.0, Phase0bConfig.maxTractionAccelBps2())
                         : Mth.clamp(
-                                aDrag + Phase0bConfig.cruiseSpeedKp() * (effectiveBenchTargetBps - speedBps),
+                                aDrag + Phase0bConfig.cruiseSpeedKp() * (cmdTargetBps - speedBps),
                                 0.0,
                                 Phase0bConfig.maxTractionAccelBps2()
                         );
@@ -1371,6 +1410,7 @@ public final class Phase0aOrchestrator {
         atoController.clearAll();
         blendedBrakeController.clearAll();
         aerodynamicsModel.clearAll();
+        manualDriveController.clearAll();
         RegenAbsorberDevice.clearAllReadings();
         ceeBridge.clearAll();
         preloader.clearAll(event.getServer());
@@ -1391,6 +1431,7 @@ public final class Phase0aOrchestrator {
         lastAtoCommands.clear();
         lastBlendedBrakes.clear();
         lastAeroSnapshots.clear();
+        lastManualCommands.clear();
         lastSentCarVisuals.clear();
         benchLoadTargetsBps.clear();
         regenInjectTargetsW.clear();
@@ -2747,6 +2788,32 @@ public final class Phase0aOrchestrator {
             physicsBridge.setRawExternalDriveSpeedBps(id, speedBps);
         }
         return ids.size();
+    }
+
+    public int setSyntheticAnalogInputAll(@Nullable EmuManualDriveController.SyntheticInput input) {
+        List<UUID> ids = commandTargetTrainIds();
+        for (UUID id : ids) {
+            manualDriveController.setSyntheticInput(id, input);
+        }
+        return ids.size();
+    }
+
+    public String formatManualAnalogStatus() {
+        StringBuilder sb = new StringBuilder("[AnalogManual]");
+        for (UUID id : commandTargetTrainIds()) {
+            EmuManualDriveController.ManualDriveCommand cmd = lastManualCommands.getOrDefault(
+                    id, EmuManualDriveController.ManualDriveCommand.INACTIVE
+            );
+            double v = physicsBridge.getLastMeasuredSpeedBps(id);
+            TrackCursor c = cursors.get(id);
+            Vector3d td = c != null ? c.travelDirCopy() : new Vector3d();
+            sb.append(String.format(
+                    Locale.ROOT,
+                    " [%s] v=%.2fb/s dir=(%.1f,%.1f) active=%s intent=%s target=%.1f brake=%.2f",
+                    shortId(id), v, td.x, td.z, cmd.active(), cmd.intent(), cmd.targetSpeedBps(), cmd.serviceBrakeBps2()
+            ));
+        }
+        return sb.toString();
     }
 
     public String formatPhase3aStatus(@Nullable ServerLevel level) {

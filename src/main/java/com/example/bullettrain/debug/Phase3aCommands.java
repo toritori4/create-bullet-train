@@ -3,16 +3,19 @@ package com.example.bullettrain.debug;
 import com.example.bullettrain.client.sound.ClientVvvfSoundManager;
 import com.example.bullettrain.client.sound.VvvfSoundProfile;
 import com.example.bullettrain.client.sound.VvvfSoundState;
+import com.example.bullettrain.control.EmuManualDriveController;
 import com.example.bullettrain.control.Phase0aOrchestrator;
 import com.example.bullettrain.control.TrainConsistSnapshot;
 import com.example.bullettrain.registry.ModBlocks;
 import com.example.bullettrain.rollingstock.PantographBlockEntity;
+import com.example.bullettrain.rollingstock.TractionMotorAdjacency;
 import com.example.bullettrain.rollingstock.TractionMotorBlockEntity;
 import com.lycoris.loconautics.common.sable.SubLevelBlocks;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity;
 import dev.ryanhcode.sable.companion.math.BoundingBox3ic;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import java.io.BufferedWriter;
@@ -27,6 +30,7 @@ import java.util.UUID;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Blocks;
@@ -97,6 +101,12 @@ public final class Phase3aCommands {
                                                 .executes(ctx -> runVvvfCycle(
                                                         ctx.getSource(),
                                                         IntegerArgumentType.getInteger(ctx, "run_no")
+                                                ))))
+                                .then(Commands.literal("test_analog")
+                                        .then(Commands.argument("action", StringArgumentType.word())
+                                                .executes(ctx -> testAnalogInput(
+                                                        ctx.getSource(),
+                                                        StringArgumentType.getString(ctx, "action")
                                                 )))))
         );
     }
@@ -137,6 +147,35 @@ public final class Phase3aCommands {
                 () -> Component.literal(bps == null
                         ? "[Phase3A] Cleared raw external drive on " + count + " consist(s)."
                         : String.format(Locale.ROOT, "[Phase3A] Raw external drive set to %.1f b/s on %d consist(s).", bps, count)),
+                true
+        );
+        return count;
+    }
+
+    private int testAnalogInput(CommandSourceStack source, String action) {
+        String key = action.trim().toLowerCase(Locale.ROOT);
+        if ("status".equals(key)) {
+            source.sendSuccess(() -> Component.literal(orchestrator.formatManualAnalogStatus()), false);
+            return 1;
+        }
+        EmuManualDriveController.SyntheticInput input = switch (key) {
+            case "w", "forward" -> new EmuManualDriveController.SyntheticInput(true, false, false, false, 15, new Vector3d(1, 0, 0));
+            case "s", "reverse", "brake" -> new EmuManualDriveController.SyntheticInput(false, true, false, false, 15, new Vector3d(1, 0, 0));
+            case "space" -> new EmuManualDriveController.SyntheticInput(false, false, true, false, 15, new Vector3d(1, 0, 0));
+            case "coast" -> new EmuManualDriveController.SyntheticInput(false, false, false, false, 15, new Vector3d(1, 0, 0));
+            case "lock", "shift" -> new EmuManualDriveController.SyntheticInput(false, false, false, true, 15, new Vector3d(1, 0, 0));
+            case "release", "off", "clear" -> null;
+            default -> {
+                source.sendFailure(Component.literal("[Phase3A] Unknown test_analog action '" + action + "'. Use w|s|space|coast|lock|release|status."));
+                yield null;
+            }
+        };
+        if (input == null && !"release".equals(key) && !"off".equals(key) && !"clear".equals(key)) {
+            return 0;
+        }
+        int count = orchestrator.setSyntheticAnalogInputAll(input);
+        source.sendSuccess(
+                () -> Component.literal("[Phase3A] test_analog '" + key + "' applied to " + count + " consist(s). " + orchestrator.formatManualAnalogStatus()),
                 true
         );
         return count;
@@ -278,13 +317,56 @@ public final class Phase3aCommands {
     private static BlockPos findSafePlacementPos(ServerSubLevel sub, boolean roofPantograph, int slotOffset) {
         BoundingBox3ic bb = sub.getPlot().getBoundingBox();
         BlockPos center = sub.getPlot().getCenterBlock();
+        net.minecraft.world.level.Level subLevelWorld = sub.getLevel();
+
+        // Stage 3D-2 Pre-Polish §1.1 (Option A): traction_motor MUST be placed directly adjacent along
+        // a bogey's longitudinal axis (same Y, distance 1, matching Loconautics BearingAxleValidity).
+        if (!roofPantograph) {
+            List<BlockPos> airCandidates = new ArrayList<>();
+            List<BlockPos> fallbackCandidates = new ArrayList<>();
+            for (AbstractBogeyBlockEntity bogeyBe : SubLevelBlocks.findAll(sub, AbstractBogeyBlockEntity.class)) {
+                if (bogeyBe == null || bogeyBe.isRemoved()) {
+                    continue;
+                }
+                BlockPos bogeyPos = bogeyBe.getBlockPos();
+                if (!isInsidePlot(bogeyPos, bb)) {
+                    continue;
+                }
+                BlockState bogeyState = subLevelWorld.getBlockState(bogeyPos);
+                Direction.Axis axis = TractionMotorAdjacency.bogeyAxis(bogeyState);
+                if (axis == null) {
+                    continue;
+                }
+                Direction[] dirs = (axis == Direction.Axis.X)
+                        ? new Direction[]{Direction.EAST, Direction.WEST}
+                        : new Direction[]{Direction.SOUTH, Direction.NORTH};
+                for (Direction dir : dirs) {
+                    BlockPos cand = bogeyPos.relative(dir);
+                    if (!isInsidePlot(cand, bb)) {
+                        continue;
+                    }
+                    BlockState cs = subLevelWorld.getBlockState(cand);
+                    if (cs.isAir()) {
+                        airCandidates.add(cand);
+                    } else if (!(cs.getBlock() instanceof net.minecraft.world.level.block.EntityBlock)
+                            && !TractionMotorAdjacency.isSupportedBogey(cs)) {
+                        fallbackCandidates.add(cand);
+                    }
+                }
+            }
+            if (!airCandidates.isEmpty()) {
+                return airCandidates.get(Math.floorMod(slotOffset, airCandidates.size()));
+            }
+            if (!fallbackCandidates.isEmpty()) {
+                return fallbackCandidates.get(Math.floorMod(slotOffset, fallbackCandidates.size()));
+            }
+        }
+
         int minY = bb.minY();
         int maxY = bb.maxY();
 
-        // Candidate horizontal offsets around carriage center (keeps clear of bogey/computer at exact center if occupied)
-        int[][] offsets = roofPantograph
-                ? new int[][]{{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {2, 0}, {-2, 0}}
-                : new int[][]{{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {2, 0}, {-2, 0}, {0, 0}};
+        // Candidate horizontal offsets around carriage center for roof pantographs
+        int[][] offsets = new int[][]{{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {2, 0}, {-2, 0}};
 
         for (int attempt = 0; attempt < offsets.length; attempt++) {
             int idx = (attempt + slotOffset) % offsets.length;
@@ -294,7 +376,6 @@ public final class Phase3aCommands {
                 continue;
             }
             // Scan top-down for highest non-air block to place cleanly above the carriage deck/roof
-            net.minecraft.world.level.Level subLevelWorld = sub.getLevel();
             for (int y = maxY; y >= minY; y--) {
                 BlockPos below = new BlockPos(x, y, z);
                 BlockState belowState = subLevelWorld.getBlockState(below);
