@@ -37,7 +37,7 @@
   "gui.bullet_train.stringer.sup.single_mast": "Single Mast (Cantilever)",
   "gui.bullet_train.stringer.sup.holder_only": "Holder Only",
   "gui.bullet_train.stringer.height.label": "Target Wire Height:",
-  "gui.bullet_train.stringer.height.title": "Target Wire Height (+5.03..+7.38 b)",
+  "gui.bullet_train.stringer.height.title": "Target Wire Height (+5.03..+10.38 b)",
   "gui.bullet_train.stringer.height.option": "%s b (%s)",
   "gui.bullet_train.stringer.style.low": "Low",
   "gui.bullet_train.stringer.style.standard": "Standard",

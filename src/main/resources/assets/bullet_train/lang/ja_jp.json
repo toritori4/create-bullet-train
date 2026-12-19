@@ -37,7 +37,7 @@
   "gui.bullet_train.stringer.sup.single_mast": "単線片持ち架線柱",
   "gui.bullet_train.stringer.sup.holder_only": "ホルダのみ",
   "gui.bullet_train.stringer.height.label": "目標架線高さ:",
-  "gui.bullet_train.stringer.height.title": "目標架線高さ（+5.03〜+7.38 b）",
+  "gui.bullet_train.stringer.height.title": "目標架線高さ（+5.03〜+10.38 b）",
   "gui.bullet_train.stringer.height.option": "%s b（%s）",
   "gui.bullet_train.stringer.style.low": "低架線",
   "gui.bullet_train.stringer.style.standard": "標準",

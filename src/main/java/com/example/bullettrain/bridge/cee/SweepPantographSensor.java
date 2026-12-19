@@ -271,8 +271,9 @@ public final class SweepPantographSensor {
                     && Double.isFinite(worldPantoBase.y)
                     && Double.isFinite(worldPantoBase.z)) {
                 double railY = bogeyRef != null ? bogeyRef.y : (worldPantoBase.y - 3.0);
-                // Cover both standard tall roof carriages (worldBase + 1.5 b) and low flat-deck test cars (railY + heightOffset)
-                double headY = Math.max(railY + heightOffset, worldPantoBase.y + 1.5);
+                // Center vertical sensing on the 2-link IK stroke midpoint (base + 1.75 b), supporting both
+                // low flat-deck test cars (railY + heightOffset) and tall/double-decker roofs under +8.03..+10.38 b wires.
+                double headY = Math.max(railY + heightOffset, worldPantoBase.y + 1.75);
                 return new Vec3(worldPantoBase.x, headY, worldPantoBase.z);
             }
         }

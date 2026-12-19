@@ -109,7 +109,7 @@ public final class Phase3bCommands {
                                                                                 .then(Commands.argument("z2", IntegerArgumentType.integer())
                                                                                         .then(Commands.argument("conn", StringArgumentType.word())
                                                                                                 .then(Commands.argument("sup", StringArgumentType.word())
-                                                                                                        .then(Commands.argument("height", IntegerArgumentType.integer(5, 738))
+                                                                                                        .then(Commands.argument("height", IntegerArgumentType.integer(5, 1038))
                                                                                                                 .executes(ctx -> executeDeploy(
                                                                                                                         ctx.getSource(),
                                                                                                                         IntegerArgumentType.getInteger(ctx, "x1"),

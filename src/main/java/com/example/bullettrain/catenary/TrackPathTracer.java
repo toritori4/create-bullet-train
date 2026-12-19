@@ -383,8 +383,8 @@ public final class TrackPathTracer {
 
         if (anchor.existingHolderPos().isPresent()) {
             BlockPos hPos = anchor.existingHolderPos().get();
-            // 1. Scan straight below holder (dy = -4..-9, dx/dz in -1..1) for an ITrackBlock
-            for (int dy = -4; dy >= -9; dy--) {
+            // 1. Scan straight below holder (dy = -4..-12, dx/dz in -1..1) for an ITrackBlock (covers up to +10.38 b)
+            for (int dy = -4; dy >= -12; dy--) {
                 for (int r = 0; r <= 1; r++) {
                     for (int dx = -r; dx <= r; dx++) {
                         for (int dz = -r; dz <= r; dz++) {
@@ -400,8 +400,8 @@ public final class TrackPathTracer {
                     }
                 }
             }
-            // 2. Fallback: nearest TrackEdge projection (covers existing holders positioned over a Bezier curve!)
-            return findNearestEdgeLocation(level, Vec3.atCenterOf(hPos).subtract(0.0, 5.5, 0.0), 3.0, 6.0);
+            // 2. Fallback: nearest TrackEdge projection (covers existing high holders over a Bezier curve!)
+            return findNearestEdgeLocation(level, Vec3.atCenterOf(hPos).subtract(0.0, 6.5, 0.0), 3.0, 12.0);
         }
 
         TrackGraphLocation straight = resolveStraightTrackAt(level, anchor.anchorPos());
@@ -958,7 +958,7 @@ public final class TrackPathTracer {
 
         // AUTO_TUNNEL ceiling detection: check upward from railY + 4 up to targetWireY + scanBlocks
         int minAllowedLowY = Mth.ceil(rail.y + 4.0);
-        int maxAllowedLowY = Mth.floor(rail.y + 7.0);
+        int maxAllowedLowY = Mth.floor(rail.y + Math.max(7.0, heightPreset.wireHeightBlocks()));
         int scanStartY = Math.max(minAllowedLowY, Mth.floor(rail.y) + 4);
         int scanEndY = Mth.floor(targetWireY) + Phase3Config.stringerTunnelCeilingScanBlocks();
 
