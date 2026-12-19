@@ -1,5 +1,5 @@
 {
-  "credit": "Create : Bullet Train (Stage 3D-2 Pre-Polish) - Motorized M-Bogey Top Plate",
+  "credit": "Create : Bullet Train (Stage 3D-2 Pre-Polish) - High-Contrast Motorized M-Bogey Top Plate",
   "parent": "block/block",
   "textures": {
     "iron": "bullet_train:block/industrial_iron",
@@ -9,52 +9,76 @@
   },
   "elements": [
     {
-      "name": "m_bogey_anchor_core",
+      "name": "m_bogey_anchor_dark_base",
       "from": [0, 7, 0],
-      "to": [16, 15.6, 16],
+      "to": [16, 15.0, 16],
       "faces": {
-        "north": {"uv": [0, 0, 16, 8.6], "texture": "#iron"},
-        "east": {"uv": [0, 0, 16, 8.6], "texture": "#copper"},
-        "south": {"uv": [0, 0, 16, 8.6], "texture": "#iron"},
-        "west": {"uv": [0, 0, 16, 8.6], "texture": "#copper"},
+        "north": {"uv": [0, 0, 16, 8], "texture": "#iron"},
+        "east": {"uv": [0, 0, 16, 8], "texture": "#iron"},
+        "south": {"uv": [0, 0, 16, 8], "texture": "#iron"},
+        "west": {"uv": [0, 0, 16, 8], "texture": "#iron"},
         "up": {"uv": [0, 0, 16, 16], "texture": "#iron"},
         "down": {"uv": [0, 0, 16, 16], "texture": "#brass"}
       }
     },
     {
-      "name": "m_bogey_copper_busbar_left",
-      "from": [1.5, 15.6, 0.5],
-      "to": [5.5, 16, 15.5],
+      "name": "m_bogey_side_copper_stripe_west",
+      "from": [-0.08, 9.2, 0.8],
+      "to": [0.1, 13.6, 15.2],
       "faces": {
-        "north": {"uv": [0, 0, 4, 1], "texture": "#copper"},
-        "east": {"uv": [0, 0, 15, 1], "texture": "#copper"},
-        "south": {"uv": [0, 0, 4, 1], "texture": "#copper"},
-        "west": {"uv": [0, 0, 15, 1], "texture": "#copper"},
-        "up": {"uv": [1.5, 0.5, 5.5, 15.5], "texture": "#copper"}
+        "north": {"uv": [0, 0, 1, 4.4], "texture": "#brass"},
+        "south": {"uv": [0, 0, 1, 4.4], "texture": "#brass"},
+        "west": {"uv": [0.8, 2, 15.2, 10], "texture": "#copper"},
+        "up": {"uv": [0, 0, 1, 14.4], "texture": "#brass"},
+        "down": {"uv": [0, 0, 1, 14.4], "texture": "#brass"}
       }
     },
     {
-      "name": "m_bogey_copper_busbar_right",
-      "from": [10.5, 15.6, 0.5],
-      "to": [14.5, 16, 15.5],
+      "name": "m_bogey_side_copper_stripe_east",
+      "from": [15.9, 9.2, 0.8],
+      "to": [16.08, 13.6, 15.2],
       "faces": {
-        "north": {"uv": [0, 0, 4, 1], "texture": "#copper"},
-        "east": {"uv": [0, 0, 15, 1], "texture": "#copper"},
-        "south": {"uv": [0, 0, 4, 1], "texture": "#copper"},
-        "west": {"uv": [0, 0, 15, 1], "texture": "#copper"},
-        "up": {"uv": [10.5, 0.5, 14.5, 15.5], "texture": "#copper"}
+        "north": {"uv": [0, 0, 1, 4.4], "texture": "#brass"},
+        "east": {"uv": [0.8, 2, 15.2, 10], "texture": "#copper"},
+        "south": {"uv": [0, 0, 1, 4.4], "texture": "#brass"},
+        "up": {"uv": [0, 0, 1, 14.4], "texture": "#brass"},
+        "down": {"uv": [0, 0, 1, 14.4], "texture": "#brass"}
       }
     },
     {
-      "name": "m_bogey_brass_center_cap",
-      "from": [5.5, 15.6, 2.0],
-      "to": [10.5, 16, 14.0],
+      "name": "m_bogey_top_copper_busbar_left",
+      "from": [0.8, 15.0, 0.4],
+      "to": [5.4, 16.05, 15.6],
       "faces": {
-        "north": {"uv": [0, 0, 5, 1], "texture": "#brass"},
-        "east": {"uv": [0, 0, 12, 1], "texture": "#brass"},
-        "south": {"uv": [0, 0, 5, 1], "texture": "#brass"},
-        "west": {"uv": [0, 0, 12, 1], "texture": "#brass"},
-        "up": {"uv": [5.5, 2.0, 10.5, 14.0], "texture": "#brass"}
+        "north": {"uv": [0, 0, 4.6, 2], "texture": "#copper"},
+        "east": {"uv": [0, 0, 15.2, 2], "texture": "#copper"},
+        "south": {"uv": [0, 0, 4.6, 2], "texture": "#copper"},
+        "west": {"uv": [0, 0, 15.2, 2], "texture": "#copper"},
+        "up": {"uv": [0.8, 0.4, 5.4, 15.6], "texture": "#copper"}
+      }
+    },
+    {
+      "name": "m_bogey_top_copper_busbar_right",
+      "from": [10.6, 15.0, 0.4],
+      "to": [15.2, 16.05, 15.6],
+      "faces": {
+        "north": {"uv": [0, 0, 4.6, 2], "texture": "#copper"},
+        "east": {"uv": [0, 0, 15.2, 2], "texture": "#copper"},
+        "south": {"uv": [0, 0, 4.6, 2], "texture": "#copper"},
+        "west": {"uv": [0, 0, 15.2, 2], "texture": "#copper"},
+        "up": {"uv": [10.6, 0.4, 15.2, 15.6], "texture": "#copper"}
+      }
+    },
+    {
+      "name": "m_bogey_top_brass_drive_plate",
+      "from": [5.4, 15.0, 1.4],
+      "to": [10.6, 16.05, 14.6],
+      "faces": {
+        "north": {"uv": [0, 0, 5.2, 2], "texture": "#brass"},
+        "east": {"uv": [0, 0, 13.2, 2], "texture": "#brass"},
+        "south": {"uv": [0, 0, 5.2, 2], "texture": "#brass"},
+        "west": {"uv": [0, 0, 13.2, 2], "texture": "#brass"},
+        "up": {"uv": [5.4, 1.4, 10.6, 14.6], "texture": "#brass"}
       }
     },
     {

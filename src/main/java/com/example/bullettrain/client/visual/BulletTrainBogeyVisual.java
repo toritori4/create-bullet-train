@@ -44,13 +44,10 @@ public final class BulletTrainBogeyVisual extends AbstractBlockEntityVisual<Bull
         implements SimpleDynamicVisual {
 
     /** Matches Create's {@code BogeyBlockEntityVisual} / Loconautics {@code BogeyYawVisualMixin} Y offset. */
-    private static final float BOGEY_VISUAL_Y_OFFSET = -1.5078125f;
+    static final float BOGEY_VISUAL_Y_OFFSET = -1.5078125f;
 
     /** Rail-head pivot relative to bogey block center {@code (0.5, 0.5, 0.5)}: {@code -0.8125 - 0.5 = -1.3125}. */
     static final float RAIL_HEAD_PIVOT_FROM_CENTER_Y = -1.3125f;
-
-    /** Y placement of M-bogey copper/brass motor housing relative to bogey block center (sits snugly on wheelbase frame). */
-    static final float MOTOR_HOUSING_LOCAL_Y = -1.0625f;
 
     private final PoseStack poseStack = new PoseStack();
     @Nullable
@@ -124,16 +121,16 @@ public final class BulletTrainBogeyVisual extends AbstractBlockEntityVisual<Bull
                     && this.blockState.getValue(AbstractBogeyBlock.AXIS) == Direction.Axis.X) {
                 this.poseStack.mulPose(Axis.YP.rotationDegrees(90.0f));
             }
-            updateMotorizedHousingInstance(motorized);
             this.poseStack.translate(0.0f, BOGEY_VISUAL_Y_OFFSET, 0.0f);
+            updateMotorizedHousingInstance(motorized);
         } else {
             BogeyRenderFrame.Frame frame = BogeyRenderFrame.of(this.blockEntity, clientSub, partialTick);
             this.poseStack.translate(frame.bodyCounter().x, frame.bodyCounter().y, frame.bodyCounter().z);
             applyAntiTiltAroundRailHead(this.poseStack, clientSub);
             this.poseStack.mulPose(frame.local());
             this.poseStack.translate(frame.sway().x, frame.sway().y, frame.sway().z);
-            updateMotorizedHousingInstance(motorized);
             this.poseStack.translate(0.0f, BOGEY_VISUAL_Y_OFFSET, 0.0f);
+            updateMotorizedHousingInstance(motorized);
             BogeyWheelAnimator.frame(this.blockEntity);
         }
 
@@ -148,7 +145,8 @@ public final class BulletTrainBogeyVisual extends AbstractBlockEntityVisual<Bull
             return;
         }
         this.poseStack.pushPose();
-        this.poseStack.translate(-0.5f, MOTOR_HOUSING_LOCAL_Y, -0.5f);
+        // Aligns model center (8, 0, 8) directly with Create's bogey_frame.obj origin after BOGEY_VISUAL_Y_OFFSET
+        this.poseStack.translate(-0.5f, 0.0f, -0.5f);
         this.motorizedHousing.setTransform(this.poseStack).setChanged();
         this.poseStack.popPose();
     }

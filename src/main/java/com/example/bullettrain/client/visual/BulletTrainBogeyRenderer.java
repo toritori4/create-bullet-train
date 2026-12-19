@@ -113,7 +113,7 @@ public final class BulletTrainBogeyRenderer extends SafeBlockEntityRenderer<Bull
             int light
     ) {
         ms.pushPose();
-        ms.translate(-0.5f, BulletTrainBogeyVisual.MOTOR_HOUSING_LOCAL_Y, -0.5f);
+        ms.translate(-0.5f, BulletTrainBogeyVisual.BOGEY_VISUAL_Y_OFFSET, -0.5f);
         CachedBuffers.partial(ModPartialModels.BOGEY_MOTORIZED_HOUSING, state)
                 .light(light)
                 .renderInto(ms, buffer.getBuffer(RenderType.cutoutMipped()));

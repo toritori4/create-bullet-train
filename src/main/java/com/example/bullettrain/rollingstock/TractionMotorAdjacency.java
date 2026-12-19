@@ -144,6 +144,8 @@ public final class TractionMotorAdjacency {
         if (be != null) {
             be.requestModelDataUpdate();
         }
+        // Matches Loconautics BearingAxleBlockEntity#refreshBogeyModel (rebuilds chunk mesh on both Overworld & ClientSubLevel)
+        level.setBlocksDirty(pos, state, state);
         level.sendBlockUpdated(pos, state, state, 8);
     }
 }

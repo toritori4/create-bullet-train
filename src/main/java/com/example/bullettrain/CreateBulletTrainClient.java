@@ -19,17 +19,19 @@ import com.example.bullettrain.client.visual.TransponderRenderer;
 import com.example.bullettrain.config.BulletTrainClientConfig;
 import com.example.bullettrain.item.CatenaryStringerUiHook;
 import com.example.bullettrain.registry.ModBlockEntities;
-import com.example.bullettrain.registry.ModBlocks;
 import com.example.bullettrain.track.ClientTrackUiHook;
+import com.simibubi.create.content.trains.bogey.AbstractBogeyBlock;
 import dev.engine_room.flywheel.lib.visualization.SimpleBlockEntityVisualizer;
 import java.util.Map;
 import net.createmod.catnip.gui.ScreenOpener;
 import net.minecraft.client.renderer.block.BlockModelShaper;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.client.resources.model.ModelResourceLocation;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
@@ -58,7 +60,7 @@ public class CreateBulletTrainClient {
         modEventBus.addListener(this::onClientSetup);
         modEventBus.addListener(this::onRegisterRenderers);
         modEventBus.addListener(this::onRegisterReloadListeners);
-        modEventBus.addListener(this::onModifyBakingResult);
+        modEventBus.addListener(EventPriority.LOWEST, this::onModifyBakingResult);
         modEventBus.addListener(PantographKeyHandler::onRegisterKeyMappings);
     }
 
@@ -99,11 +101,22 @@ public class CreateBulletTrainClient {
         event.registerReloadListener(new VvvfSoundProfile.ReloadListener());
     }
 
+    /**
+     * Runs at {@link EventPriority#LOWEST} so we wrap AFTER Create's {@code ModelSwapper} and Loconautics'
+     * {@code DrivenBogeyModel}, covering both our 3 custom bogeys AND standard Create bogeys
+     * ({@code create:track_bogey}, {@code create:large_track_bogey}, etc.) while preserving Loconautics
+     * {@code Bearing Axle} support via {@code super} delegation.
+     */
     private void onModifyBakingResult(ModelEvent.ModifyBakingResult event) {
         Map<ModelResourceLocation, BakedModel> models = event.getModels();
-        wrapBogeyBakedModel(models, ModBlocks.HIGH_SPEED_BOGEY.get());
-        wrapBogeyBakedModel(models, ModBlocks.PASSIVE_TILTING_BOGEY.get());
-        wrapBogeyBakedModel(models, ModBlocks.ACTIVE_TILTING_BOGEY.get());
+        int wrappedBlocks = 0;
+        for (Block block : BuiltInRegistries.BLOCK) {
+            if (block instanceof AbstractBogeyBlock<?>) {
+                wrapBogeyBakedModel(models, block);
+                wrappedBlocks++;
+            }
+        }
+        CreateBulletTrain.LOGGER.info("[Phase3D] Wrapped {} AbstractBogeyBlock model(s) with BulletTrainDrivenBogeyModel", wrappedBlocks);
     }
 
     private static void wrapBogeyBakedModel(Map<ModelResourceLocation, BakedModel> models, Block bogeyBlock) {

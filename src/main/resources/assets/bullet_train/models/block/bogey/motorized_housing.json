@@ -1,5 +1,5 @@
 {
-  "credit": "Create : Bullet Train (Stage 3D-2 Pre-Polish) - Motorized M-Bogey Dynamic Frame Housing",
+  "credit": "Create : Bullet Train (Stage 3D-2 Pre-Polish) - Unburied Exterior M-Bogey Copper Coil Side Frame Housing",
   "textures": {
     "iron": "bullet_train:block/industrial_iron",
     "brass": "bullet_train:block/brass_casing",
@@ -8,68 +8,120 @@
   },
   "elements": [
     {
-      "name": "m_bogey_center_motor_drum",
-      "from": [2.0, 0.5, 2.0],
-      "to": [14.0, 5.2, 14.0],
+      "name": "m_bogey_outer_copper_coil_west",
+      "from": [-10.2, 8.6, 1.8],
+      "to": [-6.8, 17.2, 14.2],
       "faces": {
-        "north": {"uv": [2, 2, 14, 7], "texture": "#copper"},
-        "east": {"uv": [2, 2, 14, 7], "texture": "#copper"},
-        "south": {"uv": [2, 2, 14, 7], "texture": "#copper"},
-        "west": {"uv": [2, 2, 14, 7], "texture": "#copper"},
-        "up": {"uv": [2, 2, 14, 14], "texture": "#iron"},
-        "down": {"uv": [2, 2, 14, 14], "texture": "#copper"}
+        "north": {"uv": [0, 0, 3.4, 8.6], "texture": "#iron"},
+        "east": {"uv": [1.8, 0, 14.2, 8.6], "texture": "#iron"},
+        "south": {"uv": [0, 0, 3.4, 8.6], "texture": "#iron"},
+        "west": {"uv": [1.8, 2, 14.2, 14], "texture": "#copper"},
+        "up": {"uv": [0, 1.8, 3.4, 14.2], "texture": "#brass"},
+        "down": {"uv": [0, 1.8, 3.4, 14.2], "texture": "#brass"}
       }
     },
     {
-      "name": "m_bogey_side_accent_west",
-      "from": [-3.4, 1.0, 3.0],
-      "to": [0.4, 4.8, 13.0],
+      "name": "m_bogey_outer_brass_trim_west_top",
+      "from": [-10.6, 16.4, 1.2],
+      "to": [-6.6, 18.2, 14.8],
       "faces": {
-        "north": {"uv": [0, 0, 4, 4], "texture": "#brass"},
-        "east": {"uv": [3, 1, 13, 5], "texture": "#iron"},
-        "south": {"uv": [0, 0, 4, 4], "texture": "#brass"},
-        "west": {"uv": [3, 1, 13, 5], "texture": "#copper"},
-        "up": {"uv": [0, 3, 4, 13], "texture": "#brass"},
-        "down": {"uv": [0, 3, 4, 13], "texture": "#brass"}
+        "north": {"uv": [0, 0, 4, 2], "texture": "#brass"},
+        "east": {"uv": [1.2, 0, 14.8, 2], "texture": "#brass"},
+        "south": {"uv": [0, 0, 4, 2], "texture": "#brass"},
+        "west": {"uv": [1.2, 0, 14.8, 2], "texture": "#brass"},
+        "up": {"uv": [0, 1.2, 4, 14.8], "texture": "#brass"},
+        "down": {"uv": [0, 1.2, 4, 14.8], "texture": "#brass"}
       }
     },
     {
-      "name": "m_bogey_side_accent_east",
-      "from": [15.6, 1.0, 3.0],
-      "to": [19.4, 4.8, 13.0],
+      "name": "m_bogey_outer_brass_trim_west_bottom",
+      "from": [-10.6, 7.2, 1.2],
+      "to": [-6.6, 8.8, 14.8],
       "faces": {
-        "north": {"uv": [0, 0, 4, 4], "texture": "#brass"},
-        "east": {"uv": [3, 1, 13, 5], "texture": "#copper"},
-        "south": {"uv": [0, 0, 4, 4], "texture": "#brass"},
-        "west": {"uv": [3, 1, 13, 5], "texture": "#iron"},
-        "up": {"uv": [0, 3, 4, 13], "texture": "#brass"},
-        "down": {"uv": [0, 3, 4, 13], "texture": "#brass"}
+        "north": {"uv": [0, 0, 4, 2], "texture": "#brass"},
+        "east": {"uv": [1.2, 0, 14.8, 2], "texture": "#brass"},
+        "south": {"uv": [0, 0, 4, 2], "texture": "#brass"},
+        "west": {"uv": [1.2, 0, 14.8, 2], "texture": "#brass"},
+        "up": {"uv": [0, 1.2, 4, 14.8], "texture": "#brass"},
+        "down": {"uv": [0, 1.2, 4, 14.8], "texture": "#brass"}
       }
     },
     {
-      "name": "m_bogey_axle_busbar_north",
-      "from": [4.5, 1.8, -4.5],
-      "to": [11.5, 4.2, 2.0],
+      "name": "m_bogey_outer_copper_coil_east",
+      "from": [22.8, 8.6, 1.8],
+      "to": [26.2, 17.2, 14.2],
       "faces": {
-        "north": {"uv": [4, 2, 12, 5], "texture": "#brass"},
-        "east": {"uv": [0, 2, 7, 5], "texture": "#copper"},
-        "south": {"uv": [4, 2, 12, 5], "texture": "#iron"},
-        "west": {"uv": [0, 2, 7, 5], "texture": "#copper"},
-        "up": {"uv": [4, 0, 12, 7], "texture": "#brass"},
-        "down": {"uv": [4, 0, 12, 7], "texture": "#copper"}
+        "north": {"uv": [0, 0, 3.4, 8.6], "texture": "#iron"},
+        "east": {"uv": [1.8, 2, 14.2, 14], "texture": "#copper"},
+        "south": {"uv": [0, 0, 3.4, 8.6], "texture": "#iron"},
+        "west": {"uv": [1.8, 0, 14.2, 8.6], "texture": "#iron"},
+        "up": {"uv": [0, 1.8, 3.4, 14.2], "texture": "#brass"},
+        "down": {"uv": [0, 1.8, 3.4, 14.2], "texture": "#brass"}
       }
     },
     {
-      "name": "m_bogey_axle_busbar_south",
-      "from": [4.5, 1.8, 14.0],
-      "to": [11.5, 4.2, 20.5],
+      "name": "m_bogey_outer_brass_trim_east_top",
+      "from": [22.6, 16.4, 1.2],
+      "to": [26.6, 18.2, 14.8],
       "faces": {
-        "north": {"uv": [4, 2, 12, 5], "texture": "#iron"},
-        "east": {"uv": [0, 2, 7, 5], "texture": "#copper"},
-        "south": {"uv": [4, 2, 12, 5], "texture": "#brass"},
-        "west": {"uv": [0, 2, 7, 5], "texture": "#copper"},
-        "up": {"uv": [4, 0, 12, 7], "texture": "#brass"},
-        "down": {"uv": [4, 0, 12, 7], "texture": "#copper"}
+        "north": {"uv": [0, 0, 4, 2], "texture": "#brass"},
+        "east": {"uv": [1.2, 0, 14.8, 2], "texture": "#brass"},
+        "south": {"uv": [0, 0, 4, 2], "texture": "#brass"},
+        "west": {"uv": [1.2, 0, 14.8, 2], "texture": "#brass"},
+        "up": {"uv": [0, 1.2, 4, 14.8], "texture": "#brass"},
+        "down": {"uv": [0, 1.2, 4, 14.8], "texture": "#brass"}
+      }
+    },
+    {
+      "name": "m_bogey_outer_brass_trim_east_bottom",
+      "from": [22.6, 7.2, 1.2],
+      "to": [26.6, 8.8, 14.8],
+      "faces": {
+        "north": {"uv": [0, 0, 4, 2], "texture": "#brass"},
+        "east": {"uv": [1.2, 0, 14.8, 2], "texture": "#brass"},
+        "south": {"uv": [0, 0, 4, 2], "texture": "#brass"},
+        "west": {"uv": [1.2, 0, 14.8, 2], "texture": "#brass"},
+        "up": {"uv": [0, 1.2, 4, 14.8], "texture": "#brass"},
+        "down": {"uv": [0, 1.2, 4, 14.8], "texture": "#brass"}
+      }
+    },
+    {
+      "name": "m_bogey_underframe_copper_motor_belly",
+      "from": [-6.5, 5.2, 3.0],
+      "to": [22.5, 8.8, 13.0],
+      "faces": {
+        "north": {"uv": [0, 2, 16, 6], "texture": "#copper"},
+        "east": {"uv": [3, 2, 13, 6], "texture": "#copper"},
+        "south": {"uv": [0, 2, 16, 6], "texture": "#copper"},
+        "west": {"uv": [3, 2, 13, 6], "texture": "#copper"},
+        "up": {"uv": [0, 3, 16, 13], "texture": "#iron"},
+        "down": {"uv": [0, 3, 16, 13], "texture": "#copper"}
+      }
+    },
+    {
+      "name": "m_bogey_bolster_accent_west",
+      "from": [-9.2, 18.8, 3.5],
+      "to": [-6.8, 22.4, 12.5],
+      "faces": {
+        "north": {"uv": [0, 0, 2.4, 3.6], "texture": "#brass"},
+        "east": {"uv": [3.5, 0, 12.5, 3.6], "texture": "#iron"},
+        "south": {"uv": [0, 0, 2.4, 3.6], "texture": "#brass"},
+        "west": {"uv": [3.5, 2, 12.5, 10], "texture": "#copper"},
+        "up": {"uv": [0, 3.5, 2.4, 12.5], "texture": "#brass"},
+        "down": {"uv": [0, 3.5, 2.4, 12.5], "texture": "#brass"}
+      }
+    },
+    {
+      "name": "m_bogey_bolster_accent_east",
+      "from": [22.8, 18.8, 3.5],
+      "to": [25.2, 22.4, 12.5],
+      "faces": {
+        "north": {"uv": [0, 0, 2.4, 3.6], "texture": "#brass"},
+        "east": {"uv": [3.5, 2, 12.5, 10], "texture": "#copper"},
+        "south": {"uv": [0, 0, 2.4, 3.6], "texture": "#brass"},
+        "west": {"uv": [3.5, 0, 12.5, 3.6], "texture": "#iron"},
+        "up": {"uv": [0, 3.5, 2.4, 12.5], "texture": "#brass"},
+        "down": {"uv": [0, 3.5, 2.4, 12.5], "texture": "#brass"}
       }
     }
   ]
