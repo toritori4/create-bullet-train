@@ -50,3 +50,7 @@ repo/
 
 ### Local pinned dependency JARs (locked via deps-lock.json) ###
 libs/*.jar
+
+### Python ###
+__pycache__/
+*.pyc
