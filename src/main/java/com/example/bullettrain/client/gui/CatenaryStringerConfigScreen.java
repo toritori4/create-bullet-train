@@ -23,7 +23,7 @@ import net.minecraft.world.item.ItemStack;
  * and triggering Undo of the player's most recent deployment.
  */
 public final class CatenaryStringerConfigScreen extends AbstractSimiScreen {
-    private static final int WINDOW_W = 248;
+    private static final int WINDOW_W = 268;
     private static final int WINDOW_H = 148;
 
     private CatenaryStringerState.ConnectionMode connectionMode;
@@ -57,7 +57,7 @@ public final class CatenaryStringerConfigScreen extends AbstractSimiScreen {
 
         // 1. Connection Mode (NORMAL / AIR_SECTION)
         connLabel = new Label(x + 114, y + 32, Component.empty()).withShadow();
-        SelectionScrollInput connScroll = (SelectionScrollInput) new SelectionScrollInput(x + 108, y + 26, 126, 18)
+        SelectionScrollInput connScroll = (SelectionScrollInput) new SelectionScrollInput(x + 108, y + 26, 146, 18)
                 .forOptions(List.of(
                         Component.translatable("gui.bullet_train.stringer.conn.normal"),
                         Component.translatable("gui.bullet_train.stringer.conn.air_section")
@@ -72,7 +72,7 @@ public final class CatenaryStringerConfigScreen extends AbstractSimiScreen {
 
         // 2. Support Mode (AUTO_TUNNEL / SINGLE_MAST / HOLDER_ONLY)
         supLabel = new Label(x + 114, y + 58, Component.empty()).withShadow();
-        SelectionScrollInput supScroll = (SelectionScrollInput) new SelectionScrollInput(x + 108, y + 52, 126, 18)
+        SelectionScrollInput supScroll = (SelectionScrollInput) new SelectionScrollInput(x + 108, y + 52, 146, 18)
                 .forOptions(List.of(
                         Component.translatable("gui.bullet_train.stringer.sup.auto_tunnel"),
                         Component.translatable("gui.bullet_train.stringer.sup.single_mast"),
@@ -97,7 +97,7 @@ public final class CatenaryStringerConfigScreen extends AbstractSimiScreen {
                     Component.translatable(preset.styleTranslationKey())
             ));
         }
-        SelectionScrollInput heightScroll = (SelectionScrollInput) new SelectionScrollInput(x + 108, y + 78, 126, 18)
+        SelectionScrollInput heightScroll = (SelectionScrollInput) new SelectionScrollInput(x + 108, y + 78, 146, 18)
                 .forOptions(heightOptions)
                 .titled(Component.translatable("gui.bullet_train.stringer.height.title"))
                 .writingTo(heightLabel)

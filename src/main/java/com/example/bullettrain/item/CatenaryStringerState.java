@@ -38,18 +38,18 @@ public record CatenaryStringerState(
      * Legacy integer values {@code 5 / 6 / 7} decode transparently to {@code +5.38 / +6.38 / +7.38 b}.
      */
     public enum WireHeightPreset {
-        H503_LOW(503, 5, true, 5.03125, "+5.03", "gui.bullet_train.stringer.style.low"),
-        H538_STD(538, 4, false, 5.375, "+5.38", "gui.bullet_train.stringer.style.standard"),
-        H603_LOW(603, 6, true, 6.03125, "+6.03", "gui.bullet_train.stringer.style.low"),
-        H638_STD(638, 5, false, 6.375, "+6.38", "gui.bullet_train.stringer.style.standard"),
-        H703_LOW(703, 7, true, 7.03125, "+7.03", "gui.bullet_train.stringer.style.low"),
-        H738_STD(738, 6, false, 7.375, "+7.38", "gui.bullet_train.stringer.style.standard"),
-        H803_LOW(803, 8, true, 8.03125, "+8.03", "gui.bullet_train.stringer.style.low"),
-        H838_STD(838, 7, false, 8.375, "+8.38", "gui.bullet_train.stringer.style.standard"),
-        H903_LOW(903, 9, true, 9.03125, "+9.03", "gui.bullet_train.stringer.style.low"),
-        H938_STD(938, 8, false, 9.375, "+9.38", "gui.bullet_train.stringer.style.standard"),
-        H1003_LOW(1003, 10, true, 10.03125, "+10.03", "gui.bullet_train.stringer.style.low"),
-        H1038_STD(1038, 9, false, 10.375, "+10.38", "gui.bullet_train.stringer.style.standard");
+        H503_LOW(503, 5, true, 5.03125, "+5.03", "gui.bullet_train.stringer.height_label.503"),
+        H538_STD(538, 4, false, 5.375, "+5.38", "gui.bullet_train.stringer.height_label.538"),
+        H603_LOW(603, 6, true, 6.03125, "+6.03", "gui.bullet_train.stringer.height_label.603"),
+        H638_STD(638, 5, false, 6.375, "+6.38", "gui.bullet_train.stringer.height_label.638"),
+        H703_LOW(703, 7, true, 7.03125, "+7.03", "gui.bullet_train.stringer.height_label.703"),
+        H738_STD(738, 6, false, 7.375, "+7.38", "gui.bullet_train.stringer.height_label.738"),
+        H803_LOW(803, 8, true, 8.03125, "+8.03", "gui.bullet_train.stringer.height_label.803"),
+        H838_STD(838, 7, false, 8.375, "+8.38", "gui.bullet_train.stringer.height_label.838"),
+        H903_LOW(903, 9, true, 9.03125, "+9.03", "gui.bullet_train.stringer.height_label.903"),
+        H938_STD(938, 8, false, 9.375, "+9.38", "gui.bullet_train.stringer.height_label.938"),
+        H1003_LOW(1003, 10, true, 10.03125, "+10.03", "gui.bullet_train.stringer.height_label.1003"),
+        H1038_STD(1038, 9, false, 10.375, "+10.38", "gui.bullet_train.stringer.height_label.1038");
 
         private final int encodedValue;
         private final int holderBlockYOffset;
