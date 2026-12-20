@@ -139,12 +139,12 @@ public final class Phase1Config {
             .defineInRange("passive_tilt_comfort_factor", 0.85, 0.0, 1.0);
 
     public static final ModConfigSpec.DoubleValue PASSIVE_TILT_DERAIL_FACTOR = BUILDER
-            .comment("Passive Tilting Bogey derailment limit relaxation factor derailTiltFactor (default 0.50).")
-            .defineInRange("passive_tilt_derail_factor", 0.50, 0.0, 1.0);
+            .comment("Passive Tilting Bogey derailment limit relaxation factor derailTiltFactor (default 0.65).")
+            .defineInRange("passive_tilt_derail_factor", 0.65, 0.0, 1.0);
 
     public static final ModConfigSpec.DoubleValue PASSIVE_TILT_TIME_CONSTANT_S = BUILDER
-            .comment("Passive Tilting Bogey first-order lag time constant in seconds (default 0.65 s).")
-            .defineInRange("passive_tilt_time_constant_s", 0.65, 0.05, 5.0);
+            .comment("Passive Tilting Bogey first-order lag time constant in seconds (default 0.35 s).")
+            .defineInRange("passive_tilt_time_constant_s", 0.35, 0.05, 5.0);
 
     public static final ModConfigSpec.DoubleValue ACTIVE_TILT_MAX_RAD = BUILDER
             .comment("Maximum roll angle (rad) of Active Lookahead Tilting Bogey (default 10.0 deg = 0.1745 rad).")
@@ -155,8 +155,8 @@ public final class Phase1Config {
             .defineInRange("active_tilt_comfort_factor", 0.95, 0.0, 1.0);
 
     public static final ModConfigSpec.DoubleValue ACTIVE_TILT_DERAIL_FACTOR = BUILDER
-            .comment("Active Tilting Bogey derailment limit relaxation factor derailTiltFactor (default 0.80).")
-            .defineInRange("active_tilt_derail_factor", 0.80, 0.0, 1.0);
+            .comment("Active Tilting Bogey derailment limit relaxation factor derailTiltFactor (default 0.90).")
+            .defineInRange("active_tilt_derail_factor", 0.90, 0.0, 1.0);
 
     public static final ModConfigSpec.DoubleValue ACTIVE_TILT_LOOKAHEAD_SECONDS = BUILDER
             .comment("TrackGraph forward lookahead lead time (seconds) for Active Tilting Bogey pre-tilt (default 0.80 s).")

@@ -259,12 +259,10 @@ public final class TiltingBogieController {
                 double rawLatAccel = (speedBps * speedBps * evalCurv) / Phase1Config.curveRadiusScale();
                 double uncompLatAccel = rawLatAccel - CantMath.GRAVITY_MPS2 * Math.tan(evalCant);
                 double desiredTilt = Math.atan(uncompLatAccel / CantMath.GRAVITY_MPS2);
-                double maxTilt = (profile != null && profile.bogie().maxTiltDeg() > 0.0)
-                        ? profile.bogie().maxTiltRad()
-                        : tier.maxTiltRad();
+                double maxTilt = resolveMaxTiltRad(tier, profile);
                 targetTiltRad = Mth.clamp(desiredTilt, -maxTilt, maxTilt);
 
-                // First-order actuator/pendulum lag integration
+                // First-order actuator/pendulum lag integration (preserved for visual roll & comfort telemetry)
                 double tau = Math.max(0.02, tier.responseTimeConstantS());
                 double alpha = 1.0 - Math.exp(-DT_TICK_S / tau);
                 state.actualTiltRad += (targetTiltRad - state.actualTiltRad) * alpha;
@@ -276,21 +274,20 @@ public final class TiltingBogieController {
             }
 
             // Compute instantaneous speed limits for this carriage
-            double sameSignCant = Math.abs(curv) > CantMath.CURVATURE_EPS ? Math.copySign(cantRad, curv * cantRad) : 0.0;
+            double sameSignCant = 0.0;
             if (Math.abs(curv) > CantMath.CURVATURE_EPS) {
                 sameSignCant = (curv >= 0.0) ? cantRad : -cantRad;
             }
             double sameSignTilt = 0.0;
-            if (Math.abs(curv) > CantMath.CURVATURE_EPS) {
-                // Active lookahead enjoys full steady-state tilt availability; passive is limited by actual lagged tilt
-                double tiltContribution = tier.hasLookahead()
-                        ? Math.max(Math.abs(state.actualTiltRad), Math.abs(targetTiltRad)) * Math.signum(curv)
-                        : state.actualTiltRad;
+            if (Math.abs(curv) > CantMath.CURVATURE_EPS && tier.isTilting()) {
+                // Visual roll & comfort keep real 1st-order pendulum lag (actualTiltRad), while curve speed
+                // protection uses max(|actual|, 0.85*|target|) for passive tilting so Tick-1 curve entry
+                // matches lookahead continuously without cliff-dropping to STANDARD speed.
+                double tiltMag = resolveEffectiveCurveTiltRad(tier, state.actualTiltRad, targetTiltRad);
+                double tiltContribution = tiltMag * Math.signum(curv);
                 sameSignTilt = (curv >= 0.0) ? tiltContribution : -tiltContribution;
             }
-            double effectiveDerailTiltFactor = (tier.isTilting() && profile != null && profile.bogie().derailTiltFactor() > 0.0)
-                    ? profile.bogie().derailTiltFactor()
-                    : tier.derailTiltFactor();
+            double effectiveDerailTiltFactor = resolveDerailTiltFactor(tier, profile);
             double carCurveLim = CantMath.maxCurveSpeedBps(
                     Math.abs(curv),
                     sameSignCant,
@@ -331,9 +328,7 @@ public final class TiltingBogieController {
                 instantHuntingCap = Math.min(instantHuntingCap, hardCap);
             }
 
-            double effectiveComfortTiltFactor = (tier.isTilting() && profile != null && profile.bogie().comfortTiltFactor() > 0.0)
-                    ? profile.bogie().comfortTiltFactor()
-                    : tier.comfortTiltFactor();
+            double effectiveComfortTiltFactor = resolveComfortTiltFactor(tier, profile);
             double comfort = CantMath.comfortPerceivedLateralAccel(
                     speedBps,
                     curv,
@@ -384,6 +379,7 @@ public final class TiltingBogieController {
                 consist.leadCar().train().car() != null ? consist.leadCar().train().car().carriage() : null,
                 cantData,
                 dominantTier,
+                profile,
                 speedBps
         );
 
@@ -457,6 +453,7 @@ public final class TiltingBogieController {
             @Nullable RailCarriage leadCarriage,
             HighSpeedTrackSavedData cantData,
             BogeyTier tier,
+            @Nullable RollingStockProfile profile,
             double speedBps
     ) {
         TrackGraph graph = cursor.graph();
@@ -511,14 +508,13 @@ public final class TiltingBogieController {
                             ? (canon ? cfg.midCantRad() : -cfg.midCantRad())
                             : 0.0;
                     double sameSignCant = (curv.signedCurvatureAtSharpest() >= 0.0) ? midCantDirected : -midCantDirected;
-                    double steadyTilt = tier.isTilting() ? tier.maxTiltRad() : 0.0;
-                    // Passive tilting bogeys suffer entry-lag penalty on un-canted curves (cannot assume full steady tilt at entry)
-                    double effectiveEntryTilt = tier.hasLookahead() ? steadyTilt : (steadyTilt * 0.75);
+                    double effectiveEntryTilt = resolveLookaheadCurveTiltRad(tier, profile);
+                    double effectiveDerailFactor = resolveDerailTiltFactor(tier, profile);
                     double cLim = CantMath.maxCurveSpeedBps(
                             curv.sharpestAbsCurvature(),
                             sameSignCant,
                             effectiveEntryTilt,
-                            tier.derailTiltFactor(),
+                            effectiveDerailFactor,
                             onSlab
                     );
                     bestCurve = Math.min(bestCurve, brakingPatternSpeed(cLim, distFromNose, speedBps, bMin, tau));
@@ -685,6 +681,83 @@ public final class TiltingBogieController {
                 fwdX,
                 fwdZ
         );
+    }
+
+    /**
+     * Returns {@code true} if {@code profile} is one of the auto-assigned built-in tilting defaults
+     * ({@code bullet_train:tilting_emu_express} or {@code bullet_train:tilting_dmu_express}).
+     * Auto-assigned defaults must NOT override the distinct physical bogey tier parameters between
+     * {@link BogeyTier#PASSIVE_TILTING} and {@link BogeyTier#ACTIVE_TILTING}, whereas custom external
+     * datapack profiles may customize bogie parameters explicitly.
+     */
+    public static boolean isBuiltInAutoTiltingProfile(@Nullable RollingStockProfile profile) {
+        if (profile == null) {
+            return false;
+        }
+        return RollingStockProfile.ID_TILTING_EMU_EXPRESS.equals(profile.id())
+                || RollingStockProfile.ID_TILTING_DMU_EXPRESS.equals(profile.id());
+    }
+
+    public static double resolveMaxTiltRad(BogeyTier tier, @Nullable RollingStockProfile profile) {
+        if (!tier.isTilting()) {
+            return 0.0;
+        }
+        if (profile != null && !isBuiltInAutoTiltingProfile(profile) && profile.bogie().maxTiltDeg() > 0.0) {
+            return profile.bogie().maxTiltRad();
+        }
+        return tier.maxTiltRad();
+    }
+
+    public static double resolveDerailTiltFactor(BogeyTier tier, @Nullable RollingStockProfile profile) {
+        if (!tier.isTilting()) {
+            return 0.0;
+        }
+        if (profile != null && !isBuiltInAutoTiltingProfile(profile) && profile.bogie().derailTiltFactor() > 0.0) {
+            return profile.bogie().derailTiltFactor();
+        }
+        return tier.derailTiltFactor();
+    }
+
+    public static double resolveComfortTiltFactor(BogeyTier tier, @Nullable RollingStockProfile profile) {
+        if (!tier.isTilting()) {
+            return 0.0;
+        }
+        if (profile != null && !isBuiltInAutoTiltingProfile(profile) && profile.bogie().comfortTiltFactor() > 0.0) {
+            return profile.bogie().comfortTiltFactor();
+        }
+        return tier.comfortTiltFactor();
+    }
+
+    /**
+     * Effective tilt magnitude (rad) credited for instantaneous curve speed limit evaluation.
+     * <ul>
+     *   <li>{@link BogeyTier#ACTIVE_TILTING}: {@code max(|actual|, |target|)} (lookahead pre-tilt).</li>
+     *   <li>{@link BogeyTier#PASSIVE_TILTING}: {@code max(|actual|, 0.85 * |target|)} (avoids Tick-1 cliff-drop
+     *       while preserving realistic 1st-order visual/comfort lag and staying below active tilting).</li>
+     * </ul>
+     */
+    public static double resolveEffectiveCurveTiltRad(BogeyTier tier, double actualTiltRad, double targetTiltRad) {
+        if (!tier.isTilting()) {
+            return 0.0;
+        }
+        double absActual = Math.abs(actualTiltRad);
+        double absTarget = Math.abs(targetTiltRad);
+        return tier.hasLookahead()
+                ? Math.max(absActual, absTarget)
+                : Math.max(absActual, 0.85 * absTarget);
+    }
+
+    /**
+     * Effective tilt magnitude (rad) credited in forward curve lookahead ({@link #scanForwardBrakingPattern}
+     * and {@link com.example.bullettrain.control.AtcController}), matching {@link #resolveEffectiveCurveTiltRad}
+     * continuously at curve entry.
+     */
+    public static double resolveLookaheadCurveTiltRad(BogeyTier tier, @Nullable RollingStockProfile profile) {
+        if (!tier.isTilting()) {
+            return 0.0;
+        }
+        double maxTilt = resolveMaxTiltRad(tier, profile);
+        return tier.hasLookahead() ? maxTilt : (0.85 * maxTilt);
     }
 
     public static boolean isTurnoutNode(TrackGraph graph, TrackNode node) {

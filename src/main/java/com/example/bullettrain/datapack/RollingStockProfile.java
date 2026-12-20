@@ -50,9 +50,9 @@ public record RollingStockProfile(
     public static final double MAX_OP_SPEED_BPS = 90.0;
 
     public static final double MIN_COMFORT_TILT = 0.0;
-    public static final double MAX_COMFORT_TILT = 0.90;
+    public static final double MAX_COMFORT_TILT = 0.95;
     public static final double MIN_DERAIL_TILT = 0.0;
-    public static final double MAX_DERAIL_TILT = 0.60;
+    public static final double MAX_DERAIL_TILT = 0.95;
     public static final double MIN_MAX_TILT_DEG = 0.0;
     public static final double MAX_MAX_TILT_DEG = 10.0;
     public static final double MIN_HUNTING_BPS = 20.0;

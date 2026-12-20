@@ -539,7 +539,17 @@ public final class Phase0aOrchestrator {
         lastComputerSnapshots.put(consistId, computer);
 
         AtcController.AtcSnapshot atc = phase2Enabled
-                ? atcController.evaluate(level, consist, cursor, speedBps, computer, lastConsists, cursors, obsTick)
+                ? atcController.evaluate(
+                        level,
+                        consist,
+                        cursor,
+                        speedBps,
+                        computer,
+                        lastConsists,
+                        cursors,
+                        obsTick,
+                        stage1b.dominantBogeyTier(),
+                        profile)
                 : AtcController.AtcSnapshot.inactive();
         lastAtcSnapshots.put(consistId, atc);
 
@@ -619,20 +629,32 @@ public final class Phase0aOrchestrator {
 
         // Stage 1B dynamic speed limit enforcement (roll-rate, turnout, curve derailment, hunting cap):
         // Protection hierarchy guarantees speed never exceeds dynamic track/bogey ceilings.
+        // Mild overspeed (+0.25..+3.0 b/s) on curves/turnouts uses proportional service braking (1.5..3.5 b/s^2),
+        // while severe overspeed (> +3.0 b/s) or hunting ceiling immediately enforces b_min (6.0 b/s^2).
         double stage1bLimitBps = stage1b.effectiveSpeedLimitBps();
         double effectiveBenchTargetBps = benchTargetBps != null ? benchTargetBps : 0.0;
         if (Double.isFinite(stage1bLimitBps)) {
             if (benchTargetBps != null) {
                 effectiveBenchTargetBps = Math.min(benchTargetBps, stage1bLimitBps);
             }
-            if (speedBps > stage1bLimitBps + 0.25) {
+            double stage1bOverspeed = speedBps - stage1bLimitBps;
+            boolean huntingLimited = "hunting".equals(stage1b.activeSpeedLimitReason());
+            if (stage1bOverspeed > 3.0 || (huntingLimited && stage1bOverspeed > 0.25)) {
                 finalAllowedTraction = 0.0;
                 finalBrakeAccel = Math.max(finalBrakeAccel, Phase0aConfig.bMin());
                 engineProtectionOrEb = true;
                 if ("manual".equals(activeControlLayer)) {
                     activeControlLayer = "engine_track_limit";
                 }
-            } else if (speedBps > stage1bLimitBps) {
+            } else if (stage1bOverspeed > 0.25) {
+                finalAllowedTraction = 0.0;
+                double frac = Mth.clamp((stage1bOverspeed - 0.25) / (3.0 - 0.25), 0.0, 1.0);
+                double stagedBrake = 1.5 + 2.0 * frac;
+                finalBrakeAccel = Math.max(finalBrakeAccel, stagedBrake);
+                if ("manual".equals(activeControlLayer)) {
+                    activeControlLayer = "engine_track_limit";
+                }
+            } else if (stage1bOverspeed > 0.0) {
                 finalAllowedTraction = 0.0;
                 if ("manual".equals(activeControlLayer)) {
                     activeControlLayer = "engine_track_limit";
@@ -726,14 +748,24 @@ public final class Phase0aOrchestrator {
             nonElectrifiedClampLimitBps = effectiveControlLimitBps;
             if (Double.isFinite(effectiveControlLimitBps)) {
                 double hardMargin = Phase3Config.nonElectrifiedOverspeedBrakeMarginBps();
-                if (speedBps > effectiveControlLimitBps + hardMargin) {
+                double nonElecOverspeed = speedBps - effectiveControlLimitBps;
+                boolean huntingLimited = "hunting".equals(stage1b.activeSpeedLimitReason());
+                if (nonElecOverspeed > 3.0 || (huntingLimited && nonElecOverspeed > hardMargin)) {
                     finalAllowedTraction = 0.0;
                     finalBrakeAccel = Math.max(finalBrakeAccel, Phase0aConfig.bMin());
                     engineProtectionOrEb = true;
                     if ("manual".equals(activeControlLayer)) {
                         activeControlLayer = "engine_non_elec_overspeed";
                     }
-                } else if (speedBps > effectiveControlLimitBps) {
+                } else if (nonElecOverspeed > hardMargin) {
+                    finalAllowedTraction = 0.0;
+                    double frac = Mth.clamp((nonElecOverspeed - hardMargin) / Math.max(0.25, 3.0 - hardMargin), 0.0, 1.0);
+                    double stagedBrake = 1.5 + 2.0 * frac;
+                    finalBrakeAccel = Math.max(finalBrakeAccel, stagedBrake);
+                    if ("manual".equals(activeControlLayer)) {
+                        activeControlLayer = "engine_non_elec_overspeed";
+                    }
+                } else if (nonElecOverspeed > 0.0) {
                     finalAllowedTraction = 0.0;
                     if ("manual".equals(activeControlLayer)) {
                         activeControlLayer = "engine_non_elec_limit";

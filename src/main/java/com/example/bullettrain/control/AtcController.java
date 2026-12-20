@@ -4,8 +4,12 @@ import com.example.bullettrain.api.CantMath;
 import com.example.bullettrain.config.Phase0aConfig;
 import com.example.bullettrain.config.Phase1Config;
 import com.example.bullettrain.config.Phase2Config;
+import com.example.bullettrain.datapack.RollingStockProfile;
+import com.example.bullettrain.rollingstock.BogeyTier;
+import com.example.bullettrain.rollingstock.TiltingBogieController;
 import com.example.bullettrain.track.CantEdgeConfig;
 import com.example.bullettrain.track.HighSpeedTrackSavedData;
+import com.example.bullettrain.track.ModTrackMaterials;
 import com.example.bullettrain.track.TrackEdgeKey;
 import com.example.bullettrain.track.TransponderEdgePoint;
 import com.example.bullettrain.track.TransponderMode;
@@ -113,6 +117,21 @@ public final class AtcController {
             Map<UUID, TrainConsistSnapshot> allConsists,
             Map<UUID, TrackCursor> allCursors,
             long obsTick
+    ) {
+        return evaluate(level, consist, cursor, speedBps, computer, allConsists, allCursors, obsTick, BogeyTier.STANDARD, null);
+    }
+
+    public AtcSnapshot evaluate(
+            ServerLevel level,
+            TrainConsistSnapshot consist,
+            TrackCursor cursor,
+            double speedBps,
+            TrainComputerMonitor.ComputerSnapshot computer,
+            Map<UUID, TrainConsistSnapshot> allConsists,
+            Map<UUID, TrackCursor> allCursors,
+            long obsTick,
+            BogeyTier dominantBogeyTier,
+            @Nullable RollingStockProfile profile
     ) {
         UUID consistId = consist.consistId();
         ConsistAtcState st = states.computeIfAbsent(consistId, k -> new ConsistAtcState());
@@ -260,14 +279,23 @@ public final class AtcController {
                 if (rawEdge.isTurn()) {
                     CantMath.EdgeCurvatureProfile prof = CantMath.analyzeEdgeCurvature(rawEdge);
                     if (prof.isCurved()) {
+                        boolean canon = TrackEdgeKey.isCanonicalDirection(rawEdge);
                         CantEdgeConfig cfg = cantData.getConfig(TrackEdgeKey.of(rawEdge));
-                        double cantAbs = cfg != null ? Math.abs(cfg.midCantRad()) : 0.0;
+                        double midCantDirected = cfg != null
+                                ? (canon ? cfg.midCantRad() : -cfg.midCantRad())
+                                : 0.0;
+                        double sameSignCant = (prof.signedCurvatureAtSharpest() >= 0.0)
+                                ? midCantDirected
+                                : -midCantDirected;
+                        double lookaheadTiltRad = TiltingBogieController.resolveLookaheadCurveTiltRad(dominantBogeyTier, profile);
+                        double derailTiltFactor = TiltingBogieController.resolveDerailTiltFactor(dominantBogeyTier, profile);
+                        boolean onSlab = ModTrackMaterials.isHighSpeedSlabEdge(rawEdge);
                         double curveLim = CantMath.maxCurveSpeedBps(
                                 prof.sharpestAbsCurvature(),
-                                cantAbs,
-                                0.0,
-                                0.0,
-                                true
+                                sameSignCant,
+                                lookaheadTiltRad,
+                                derailTiltFactor,
+                                onSlab
                         );
                         double vPat = Math.sqrt(curveLim * curveLim + 2.0 * baseServiceDecel * Math.max(0.0, accumDist - 4.0));
                         if (vPat < atcLimit) {
