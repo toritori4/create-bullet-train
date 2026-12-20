@@ -1,0 +1,33 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "PWP",
+    "SCM",
+    "PRP"
+  ],
+  "key": {
+    "R": {
+      "item": "create:railway_casing"
+    },
+    "S": {
+      "item": "electroenergetics:stator"
+    },
+    "M": {
+      "item": "electroenergetics:commutator"
+    },
+    "W": {
+      "item": "electroenergetics:copper_wire"
+    },
+    "C": {
+      "item": "create:shaft"
+    },
+    "P": {
+      "tag": "c:plates/iron"
+    }
+  },
+  "result": {
+    "id": "bullet_train:traction_motor",
+    "count": 1
+  }
+}

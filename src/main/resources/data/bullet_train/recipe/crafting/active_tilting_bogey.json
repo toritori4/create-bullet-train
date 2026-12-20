@@ -1,0 +1,27 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "EPE",
+    "BTB",
+    " B "
+  ],
+  "key": {
+    "T": {
+      "item": "bullet_train:passive_tilting_bogey"
+    },
+    "P": {
+      "item": "create:precision_mechanism"
+    },
+    "E": {
+      "item": "create:electron_tube"
+    },
+    "B": {
+      "tag": "c:plates/brass"
+    }
+  },
+  "result": {
+    "id": "bullet_train:active_tilting_bogey",
+    "count": 1
+  }
+}

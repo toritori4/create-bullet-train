@@ -1,0 +1,23 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    " P ",
+    "GMG"
+  ],
+  "key": {
+    "P": {
+      "item": "bullet_train:pantograph"
+    },
+    "G": {
+      "item": "create:metal_girder"
+    },
+    "M": {
+      "item": "create:mechanical_bearing"
+    }
+  },
+  "result": {
+    "id": "bullet_train:bogey_pantograph",
+    "count": 1
+  }
+}

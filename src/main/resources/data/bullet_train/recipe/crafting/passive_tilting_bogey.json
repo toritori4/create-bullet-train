@@ -1,0 +1,24 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    " B ",
+    "MHM",
+    " B "
+  ],
+  "key": {
+    "H": {
+      "item": "bullet_train:high_speed_bogey"
+    },
+    "M": {
+      "item": "create:mechanical_bearing"
+    },
+    "B": {
+      "tag": "c:plates/brass"
+    }
+  },
+  "result": {
+    "id": "bullet_train:passive_tilting_bogey",
+    "count": 1
+  }
+}

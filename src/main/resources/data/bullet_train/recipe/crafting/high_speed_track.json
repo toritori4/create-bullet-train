@@ -1,0 +1,24 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "TPT",
+    "SSS",
+    "TPT"
+  ],
+  "key": {
+    "T": {
+      "item": "create:track"
+    },
+    "S": {
+      "item": "minecraft:smooth_stone_slab"
+    },
+    "P": {
+      "tag": "c:plates/iron"
+    }
+  },
+  "result": {
+    "id": "bullet_train:high_speed_track",
+    "count": 4
+  }
+}

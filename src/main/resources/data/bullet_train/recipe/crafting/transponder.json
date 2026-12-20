@@ -1,0 +1,27 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    " E ",
+    "BLB",
+    " R "
+  ],
+  "key": {
+    "R": {
+      "item": "create:railway_casing"
+    },
+    "L": {
+      "item": "create:redstone_link"
+    },
+    "E": {
+      "item": "create:electron_tube"
+    },
+    "B": {
+      "tag": "c:plates/brass"
+    }
+  },
+  "result": {
+    "id": "bullet_train:transponder",
+    "count": 2
+  }
+}

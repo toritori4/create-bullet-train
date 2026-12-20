@@ -1,0 +1,30 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "CCC",
+    " AS",
+    "GNG"
+  ],
+  "key": {
+    "C": {
+      "tag": "c:plates/copper"
+    },
+    "A": {
+      "item": "create:andesite_alloy"
+    },
+    "S": {
+      "item": "create:shaft"
+    },
+    "G": {
+      "item": "electroenergetics:glass_insulator_segment"
+    },
+    "N": {
+      "item": "electroenergetics:connector"
+    }
+  },
+  "result": {
+    "id": "bullet_train:pantograph",
+    "count": 1
+  }
+}

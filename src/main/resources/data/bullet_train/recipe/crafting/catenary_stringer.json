@@ -1,0 +1,30 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "HWH",
+    " P ",
+    " SB"
+  ],
+  "key": {
+    "B": {
+      "item": "create:brass_casing"
+    },
+    "W": {
+      "item": "electroenergetics:copper_wire_spool"
+    },
+    "H": {
+      "item": "electroenergetics:catenary_holder"
+    },
+    "P": {
+      "item": "create:precision_mechanism"
+    },
+    "S": {
+      "item": "create:shaft"
+    }
+  },
+  "result": {
+    "id": "bullet_train:catenary_stringer",
+    "count": 1
+  }
+}

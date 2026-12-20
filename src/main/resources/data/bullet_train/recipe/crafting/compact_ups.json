@@ -1,0 +1,30 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "CEC",
+    "BAC",
+    "CKC"
+  ],
+  "key": {
+    "B": {
+      "item": "create:brass_casing"
+    },
+    "A": {
+      "item": "electroenergetics:accumulator"
+    },
+    "K": {
+      "item": "electroenergetics:capacitor"
+    },
+    "E": {
+      "item": "create:electron_tube"
+    },
+    "C": {
+      "tag": "c:plates/copper"
+    }
+  },
+  "result": {
+    "id": "bullet_train:compact_ups",
+    "count": 1
+  }
+}

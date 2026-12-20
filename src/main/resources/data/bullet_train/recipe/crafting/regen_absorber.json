@@ -1,0 +1,30 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "NRN",
+    "DRD",
+    "CBC"
+  ],
+  "key": {
+    "B": {
+      "item": "create:railway_casing"
+    },
+    "R": {
+      "item": "electroenergetics:resistor"
+    },
+    "D": {
+      "item": "electroenergetics:radiator_panel"
+    },
+    "N": {
+      "item": "electroenergetics:connector"
+    },
+    "C": {
+      "tag": "c:plates/copper"
+    }
+  },
+  "result": {
+    "id": "bullet_train:regen_absorber",
+    "count": 1
+  }
+}

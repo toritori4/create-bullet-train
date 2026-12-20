@@ -1,0 +1,27 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "PSP",
+    "RCR",
+    "P P"
+  ],
+  "key": {
+    "R": {
+      "item": "create:railway_casing"
+    },
+    "C": {
+      "item": "create:sturdy_sheet"
+    },
+    "S": {
+      "item": "create:shaft"
+    },
+    "P": {
+      "tag": "c:plates/iron"
+    }
+  },
+  "result": {
+    "id": "bullet_train:high_speed_bogey",
+    "count": 1
+  }
+}
