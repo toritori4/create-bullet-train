@@ -189,16 +189,30 @@ public class TransponderBlockEntity extends SmartBlockEntity implements IHaveGog
 
     @Override
     public boolean addToGoggleTooltip(List<Component> tooltip, boolean isPlayerSneaking) {
-        String detail = switch (mode) {
-            case TSR -> String.format(Locale.ROOT, "TSR %.1f b/s", paramValue);
-            case DEAD_SECTION_NOTICE -> String.format(Locale.ROOT, "Dead Section Notice (%.0f b)", paramValue);
-            case ATO_STOP_PASS -> lastRedstoneSignal > 0 ? "ATO PASS (Redstone ON)" : "ATO STOP (Redstone OFF)";
-            case GRADE_WARNING -> String.format(Locale.ROOT, "Grade Warning (%.1f%%)", paramValue);
+        Component detail = switch (mode) {
+            case TSR -> Component.translatable(
+                    "tooltip.bullet_train.transponder.mode.tsr",
+                    String.format(Locale.ROOT, "%.1f", paramValue));
+            case DEAD_SECTION_NOTICE -> Component.translatable(
+                    "tooltip.bullet_train.transponder.mode.dead_section",
+                    String.format(Locale.ROOT, "%.0f", paramValue));
+            case ATO_STOP_PASS -> Component.translatable(
+                    lastRedstoneSignal > 0
+                            ? "tooltip.bullet_train.transponder.mode.ato_pass"
+                            : "tooltip.bullet_train.transponder.mode.ato_stop");
+            case GRADE_WARNING -> Component.translatable(
+                    "tooltip.bullet_train.transponder.mode.grade_warning",
+                    String.format(Locale.ROOT, "%.1f", paramValue));
         };
-        tooltip.add(Component.literal("    ATC/ATO Transponder: " + detail).withStyle(ChatFormatting.GOLD));
+        tooltip.add(Component.literal("    ")
+                .append(Component.translatable("tooltip.bullet_train.transponder.header", detail))
+                .withStyle(ChatFormatting.GOLD));
         boolean paired = overlayState != TransponderEdgePoint.OverlayState.SINGLE;
-        String dirInfo = paired ? "Bidirectional Pair (2-Way Track)" : "Single-Direction";
-        tooltip.add(Component.literal("    Track Link: " + dirInfo).withStyle(paired ? ChatFormatting.AQUA : ChatFormatting.GRAY));
+        tooltip.add(Component.literal("    ")
+                .append(Component.translatable(paired
+                        ? "tooltip.bullet_train.transponder.link_pair"
+                        : "tooltip.bullet_train.transponder.link_single"))
+                .withStyle(paired ? ChatFormatting.AQUA : ChatFormatting.GRAY));
         return true;
     }
 }

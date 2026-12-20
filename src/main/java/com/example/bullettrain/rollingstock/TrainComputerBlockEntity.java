@@ -261,18 +261,20 @@ public class TrainComputerBlockEntity extends KineticBlockEntity {
 
     @Override
     public boolean addToGoggleTooltip(List<Component> tooltip, boolean isPlayerSneaking) {
-        boolean added = super.addToGoggleTooltip(tooltip, isPlayerSneaking);
+        super.addToGoggleTooltip(tooltip, isPlayerSneaking);
         double rpm = Math.abs(getSpeed());
-        String tier = !isAtcPowered()
-                ? "OFFLINE"
-                : (rpm >= Phase2Config.computerMinRpmAto() ? "ATO+ATC" : "ATC");
-        tooltip.add(Component.literal(String.format(
-                Locale.ROOT,
-                "    Train Computer: %s (%.1f RPM, Backup: %s %.1fs)",
-                tier,
-                rpm,
-                detectedBackupSource.wireName(),
-                backupRemainingTicks / 20.0
+        String tierKey = !isAtcPowered()
+                ? "tooltip.bullet_train.train_computer.tier.offline"
+                : (rpm >= Phase2Config.computerMinRpmAto()
+                        ? "tooltip.bullet_train.train_computer.tier.ato_atc"
+                        : "tooltip.bullet_train.train_computer.tier.atc");
+        String backupKey = "tooltip.bullet_train.train_computer.backup." + detectedBackupSource.wireName();
+        tooltip.add(Component.literal("    ").append(Component.translatable(
+                "tooltip.bullet_train.train_computer.status",
+                Component.translatable(tierKey),
+                String.format(Locale.ROOT, "%.1f", rpm),
+                Component.translatable(backupKey),
+                String.format(Locale.ROOT, "%.1f", backupRemainingTicks / 20.0)
         )).withStyle(isAtcPowered() ? ChatFormatting.AQUA : ChatFormatting.RED));
         return true;
     }

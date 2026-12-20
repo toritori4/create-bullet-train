@@ -108,7 +108,7 @@ public final class CatenaryStringerManager {
             PENDING_PLANS.remove(player.getUUID());
             ModNetworking.sendToPlayer(player, SyncCatenaryPreviewPayload.invalid(plan.status().name(), plan.message()));
             player.displayClientMessage(
-                    Component.literal("[Catenary Stringer] " + plan.message()).withStyle(ChatFormatting.RED),
+                    Component.translatable("message.bullet_train.stringer.error", plan.message()).withStyle(ChatFormatting.RED),
                     true
             );
             return;
@@ -166,7 +166,7 @@ public final class CatenaryStringerManager {
         );
         if (!res.success()) {
             player.displayClientMessage(
-                    Component.literal("[Catenary Stringer] " + res.message()).withStyle(ChatFormatting.RED),
+                    Component.translatable("message.bullet_train.stringer.error", res.message()).withStyle(ChatFormatting.RED),
                     true
             );
             return;
@@ -244,7 +244,7 @@ public final class CatenaryStringerManager {
             );
         } else {
             player.displayClientMessage(
-                    Component.literal("[Catenary Stringer] " + res.message()).withStyle(ChatFormatting.RED),
+                    Component.translatable("message.bullet_train.stringer.error", res.message()).withStyle(ChatFormatting.RED),
                     true
             );
         }

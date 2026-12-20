@@ -5,6 +5,7 @@ import com.example.bullettrain.client.ClientTrackInteractionHandler;
 import com.example.bullettrain.client.PantographKeyHandler;
 import com.example.bullettrain.client.SeatedCameraRollHandler;
 import com.example.bullettrain.client.gui.CatenaryStringerConfigScreen;
+import com.example.bullettrain.client.ponder.BulletTrainPonderPlugin;
 import com.example.bullettrain.client.sound.ClientVvvfSoundManager;
 import com.example.bullettrain.client.sound.VvvfSoundProfile;
 import com.example.bullettrain.client.visual.BogeyPantographRenderer;
@@ -19,15 +20,22 @@ import com.example.bullettrain.client.visual.TransponderRenderer;
 import com.example.bullettrain.config.BulletTrainClientConfig;
 import com.example.bullettrain.item.CatenaryStringerUiHook;
 import com.example.bullettrain.registry.ModBlockEntities;
+import com.example.bullettrain.registry.ModItems;
 import com.example.bullettrain.track.ClientTrackUiHook;
 import com.simibubi.create.content.trains.bogey.AbstractBogeyBlock;
+import com.simibubi.create.foundation.item.ItemDescription;
+import com.simibubi.create.foundation.item.KineticStats;
+import com.simibubi.create.foundation.item.TooltipModifier;
 import dev.engine_room.flywheel.lib.visualization.SimpleBlockEntityVisualizer;
 import java.util.Map;
 import net.createmod.catnip.gui.ScreenOpener;
+import net.createmod.catnip.lang.FontHelper;
+import net.createmod.ponder.foundation.PonderIndex;
 import net.minecraft.client.renderer.block.BlockModelShaper;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.client.resources.model.ModelResourceLocation;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.api.distmarker.Dist;
@@ -93,7 +101,21 @@ public class CreateBulletTrainClient {
             ClientVvvfSoundManager.register();
             SeatedCameraRollHandler.register();
             PantographKeyHandler.register();
-            CreateBulletTrain.LOGGER.info("[Phase3D] Registered Flywheel visuals, CantConfigScreen, CatenaryStringerPreviewRenderer, VVVF audio, SeatedCameraRollHandler, and PantographKeyHandler");
+            PonderIndex.addPlugin(new BulletTrainPonderPlugin());
+            registerTooltips();
+            CreateBulletTrain.LOGGER.info("[Phase3D] Registered Flywheel visuals, Ponder scenes, Shift tooltips, CantConfigScreen, CatenaryStringerPreviewRenderer, VVVF audio, SeatedCameraRollHandler, and PantographKeyHandler");
+        });
+    }
+
+    private static void registerTooltips() {
+        ModItems.ITEMS.getEntries().forEach(holder -> {
+            Item item = holder.get();
+            TooltipModifier modifier = new ItemDescription.Modifier(item, FontHelper.Palette.STANDARD_CREATE);
+            TooltipModifier kinetic = KineticStats.create(item);
+            if (kinetic != null) {
+                modifier = modifier.andThen(kinetic);
+            }
+            TooltipModifier.REGISTRY.register(item, modifier);
         });
     }
 

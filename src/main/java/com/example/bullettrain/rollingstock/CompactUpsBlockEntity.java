@@ -114,11 +114,10 @@ public class CompactUpsBlockEntity extends BlockEntity implements IHaveGoggleInf
     @Override
     public boolean addToGoggleTooltip(List<Component> tooltip, boolean isPlayerSneaking) {
         ensureInitialized();
-        tooltip.add(Component.literal(String.format(
-                Locale.ROOT,
-                "    Compact UPS: %.0f%% (%.1fs backup)",
-                getChargeFraction() * 100.0,
-                chargeTicks / 20.0
+        tooltip.add(Component.literal("    ").append(Component.translatable(
+                "tooltip.bullet_train.compact_ups.status",
+                String.format(Locale.ROOT, "%.0f", getChargeFraction() * 100.0),
+                String.format(Locale.ROOT, "%.1f", chargeTicks / 20.0)
         )).withStyle(chargeTicks > 0 ? ChatFormatting.GREEN : ChatFormatting.RED));
         return true;
     }

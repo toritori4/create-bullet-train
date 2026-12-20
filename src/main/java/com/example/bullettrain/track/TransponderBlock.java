@@ -60,7 +60,11 @@ public class TransponderBlock extends Block implements IBE<TransponderBlockEntit
             TransponderMode next = tbe.cycleMode();
             if (context.getPlayer() != null) {
                 context.getPlayer().displayClientMessage(
-                        Component.literal("[Transponder] Mode -> " + next.wireName() + " (param=" + tbe.getParamValue() + ")"),
+                        Component.translatable(
+                                "message.bullet_train.transponder.mode_changed",
+                                Component.translatable("tooltip.bullet_train.transponder.mode_name." + next.wireName()),
+                                String.format(java.util.Locale.ROOT, "%.1f", tbe.getParamValue())
+                        ),
                         true
                 );
             }
