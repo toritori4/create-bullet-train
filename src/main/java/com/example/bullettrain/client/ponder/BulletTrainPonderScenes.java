@@ -55,7 +55,7 @@ public final class BulletTrainPonderScenes {
                 .showOutline(PonderPalette.GREEN, "cant_track", trackLine, 60);
         scene.overlay()
                 .showText(80)
-                .text("Right-click a curved slab track with a Wrench to open the Cant Configuration screen and bank curves up to 10 degrees.")
+                .text("Right-click a curved slab track with a Wrench to open the Cant Configuration screen and bank curves up to 12 degrees.")
                 .placeNearTarget()
                 .pointAt(util.vector().topOf(4, 1, 2))
                 .attachKeyFrame();
@@ -177,7 +177,7 @@ public final class BulletTrainPonderScenes {
         scene.overlay().showOutline(PonderPalette.GREEN, "active_b", activeBogey, 75);
         scene.overlay()
                 .showText(85)
-                .text("Passive Tilting Bogeys lean naturally into curves (up to 5 degrees), while Active Tilting Bogeys lean up to 8 degrees under computer control.")
+                .text("Passive Tilting Bogeys lean naturally into curves (up to 8 degrees), while Active Tilting Bogeys lean up to 10 degrees under computer control.")
                 .placeNearTarget()
                 .pointAt(util.vector().centerOf(5, 2, 2))
                 .attachKeyFrame();

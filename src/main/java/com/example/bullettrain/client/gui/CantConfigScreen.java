@@ -52,6 +52,7 @@ public final class CantConfigScreen extends AbstractSimiScreen {
     private final boolean isCanonBezier;
     private final double sampledMeanSignedCurv;
     private final double sampledSharpestAbsCurv;
+    private final double sampledSignedCurvAtSharpest;
     private final double edgeLength;
 
     // Editable state (cant stored in half-degree integer ticks: -24..+24 -> -12.0 deg..+12.0 deg)
@@ -90,6 +91,7 @@ public final class CantConfigScreen extends AbstractSimiScreen {
 
         double meanK = 0.0;
         double sharpK = 0.0;
+        double sharpSignedK = 0.0;
         double len = 16.0;
         if (targetCurve != null) {
             len = Math.max(1.0, targetCurve.getLength());
@@ -99,12 +101,16 @@ public final class CantConfigScreen extends AbstractSimiScreen {
                 // Convert into canonical edge orientation sign
                 double canonK = this.isCanonBezier ? k : -k;
                 sum += canonK;
-                sharpK = Math.max(sharpK, Math.abs(canonK));
+                if (Math.abs(canonK) > sharpK) {
+                    sharpK = Math.abs(canonK);
+                    sharpSignedK = canonK;
+                }
             }
             meanK = sum / 17.0;
         }
         this.sampledMeanSignedCurv = meanK;
         this.sampledSharpestAbsCurv = sharpK;
+        this.sampledSignedCurvAtSharpest = sharpSignedK;
         this.edgeLength = len;
 
         CantEdgeConfig existing = ClientTrackCantCache.get(edgeKey);
@@ -370,7 +376,12 @@ public final class CantConfigScreen extends AbstractSimiScreen {
         double radius = this.sampledSharpestAbsCurv > CantMath.CURVATURE_EPS
                 ? (1.0 / this.sampledSharpestAbsCurv)
                 : Double.POSITIVE_INFINITY;
-        double sameSignCant = Math.abs(previewCfg.midCantRad());
+        double refCurv = Math.abs(this.sampledSignedCurvAtSharpest) > CantMath.CURVATURE_EPS
+                ? this.sampledSignedCurvAtSharpest
+                : this.sampledMeanSignedCurv;
+        double sameSignCant = Math.abs(refCurv) > CantMath.CURVATURE_EPS
+                ? (refCurv >= 0.0 ? previewCfg.midCantRad() : -previewCfg.midCantRad())
+                : 0.0;
         double curveSpeedLim = CantMath.maxCurveSpeedBps(this.sampledSharpestAbsCurv, sameSignCant, 0.0, 0.0, true);
         double liftY = CantMath.innerRailLiftBlocks(previewCfg.midCantRad());
 
