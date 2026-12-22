@@ -95,7 +95,8 @@ public final class TrainPhysicsBridge implements CartStateStore {
             boolean atoFinalApproachActive,
             double aeroDragAccelBps2,
             boolean nonElectrifiedMode,
-            double nonElectrifiedClampLimitBps
+            double nonElectrifiedClampLimitBps,
+            double nonElectrifiedCurveLiftBps
     ) {
         public PhysicsCommand(
                 long cmdId,
@@ -104,7 +105,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 double allowedTraction,
                 double brakeAccel
         ) {
-            this(cmdId, targetTick, carriageGeneration, allowedTraction, brakeAccel, false, 0.0, false, 0.0, false, Double.POSITIVE_INFINITY);
+            this(cmdId, targetTick, carriageGeneration, allowedTraction, brakeAccel, false, 0.0, false, 0.0, false, Double.POSITIVE_INFINITY, 0.0);
         }
 
         public PhysicsCommand(
@@ -116,7 +117,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 boolean ceePropulsionActive,
                 double ceeTractionAccelBps2
         ) {
-            this(cmdId, targetTick, carriageGeneration, allowedTraction, brakeAccel, ceePropulsionActive, ceeTractionAccelBps2, false, 0.0, false, Double.POSITIVE_INFINITY);
+            this(cmdId, targetTick, carriageGeneration, allowedTraction, brakeAccel, ceePropulsionActive, ceeTractionAccelBps2, false, 0.0, false, Double.POSITIVE_INFINITY, 0.0);
         }
 
         public PhysicsCommand(
@@ -129,7 +130,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 double ceeTractionAccelBps2,
                 boolean atoFinalApproachActive
         ) {
-            this(cmdId, targetTick, carriageGeneration, allowedTraction, brakeAccel, ceePropulsionActive, ceeTractionAccelBps2, atoFinalApproachActive, 0.0, false, Double.POSITIVE_INFINITY);
+            this(cmdId, targetTick, carriageGeneration, allowedTraction, brakeAccel, ceePropulsionActive, ceeTractionAccelBps2, atoFinalApproachActive, 0.0, false, Double.POSITIVE_INFINITY, 0.0);
         }
 
         public PhysicsCommand(
@@ -143,7 +144,23 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 boolean atoFinalApproachActive,
                 double aeroDragAccelBps2
         ) {
-            this(cmdId, targetTick, carriageGeneration, allowedTraction, brakeAccel, ceePropulsionActive, ceeTractionAccelBps2, atoFinalApproachActive, aeroDragAccelBps2, false, Double.POSITIVE_INFINITY);
+            this(cmdId, targetTick, carriageGeneration, allowedTraction, brakeAccel, ceePropulsionActive, ceeTractionAccelBps2, atoFinalApproachActive, aeroDragAccelBps2, false, Double.POSITIVE_INFINITY, 0.0);
+        }
+
+        public PhysicsCommand(
+                long cmdId,
+                long targetTick,
+                long carriageGeneration,
+                double allowedTraction,
+                double brakeAccel,
+                boolean ceePropulsionActive,
+                double ceeTractionAccelBps2,
+                boolean atoFinalApproachActive,
+                double aeroDragAccelBps2,
+                boolean nonElectrifiedMode,
+                double nonElectrifiedClampLimitBps
+        ) {
+            this(cmdId, targetTick, carriageGeneration, allowedTraction, brakeAccel, ceePropulsionActive, ceeTractionAccelBps2, atoFinalApproachActive, aeroDragAccelBps2, nonElectrifiedMode, nonElectrifiedClampLimitBps, 0.0);
         }
     }
 
@@ -1477,17 +1494,46 @@ public final class TrainPhysicsBridge implements CartStateStore {
                     carTrain.setBraked(false);
                     carTrain.setBrakeScale(0.0);
                 }
-            } else if (nonElectrifiedMode && Phase3Config.nonElectrifiedTargetSpeedClamp()
-                    && Double.isFinite(cmd.nonElectrifiedClampLimitBps())) {
-                // Stage 1 smooth ceiling clamp: preserves external engine drive while capping targetSpeed <= limitBps
-                double limitBpt = Math.max(0.0, cmd.nonElectrifiedClampLimitBps()) / 20.0;
-                for (CarPhysicsEntry entry : members) {
-                    SableTrain carTrain = entry.train();
-                    if (carTrain.isPowered()) {
-                        double curTargetBpt = carTrain.targetSpeed();
-                        if (Math.abs(curTargetBpt) > limitBpt) {
-                            carTrain.setTargetSpeed(Math.copySign(limitBpt, curTargetBpt));
-                            nonElectrifiedClamped = true;
+            } else if (nonElectrifiedMode) {
+                // Lift Loconautics ManualDrive#curveTop (Create trainTurningTopSpeed = 14.0 b/s) on curves
+                // for tilting / high-speed bogeys or canted tracks up to our computed safe curve/engine ceiling.
+                double finiteLimitBps = Double.isFinite(cmd.nonElectrifiedClampLimitBps())
+                        ? Math.max(0.0, cmd.nonElectrifiedClampLimitBps())
+                        : Double.POSITIVE_INFINITY;
+                if (cmd.nonElectrifiedCurveLiftBps() > 0.0) {
+                    boolean anyCarOnCurve = false;
+                    for (CarPhysicsEntry entry : members) {
+                        SableTrain.Car c = entry.train().car();
+                        if (c != null && c.carriage() != null && c.carriage().isOnCurve()) {
+                            anyCarOnCurve = true;
+                            break;
+                        }
+                    }
+                    if (anyCarOnCurve) {
+                        double liftTargetBpt = Math.min(cmd.nonElectrifiedCurveLiftBps(), finiteLimitBps) / 20.0;
+                        for (CarPhysicsEntry entry : members) {
+                            SableTrain carTrain = entry.train();
+                            if (carTrain.isPowered()) {
+                                double curTargetBpt = carTrain.targetSpeed();
+                                double curAbsBpt = Math.abs(curTargetBpt);
+                                if (curAbsBpt >= 1.0e-4 && liftTargetBpt > curAbsBpt + 1.0e-4) {
+                                    carTrain.setTargetSpeed(Math.copySign(liftTargetBpt, curTargetBpt));
+                                }
+                            }
+                        }
+                    }
+                }
+                if (Phase3Config.nonElectrifiedTargetSpeedClamp() && Double.isFinite(finiteLimitBps)) {
+                    // Stage 1 smooth ceiling clamp: preserves external engine drive while capping targetSpeed <= limitBps
+                    double limitBpt = finiteLimitBps / 20.0;
+                    for (CarPhysicsEntry entry : members) {
+                        SableTrain carTrain = entry.train();
+                        if (carTrain.isPowered()) {
+                            double curTargetBpt = carTrain.targetSpeed();
+                            if (Math.abs(curTargetBpt) > limitBpt) {
+                                carTrain.setTargetSpeed(Math.copySign(limitBpt, curTargetBpt));
+                                nonElectrifiedClamped = true;
+                            }
                         }
                     }
                 }

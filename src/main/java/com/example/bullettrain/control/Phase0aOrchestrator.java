@@ -35,8 +35,12 @@ import com.simibubi.create.api.stress.BlockStressValues;
 import com.george_vi.electroenergetics.content.railway_electrification.catenary.CatenaryConnection;
 import com.george_vi.electroenergetics.foundation.nodes.InWorldNode;
 import com.george_vi.electroenergetics.simulation.infrastructure.InfrastructureSavedData;
+import com.lycoris.loconautics.common.sable.SubLevelBlocks;
+import com.lycoris.loconautics.content.analogcontroller.AnalogControllerBlockEntity;
 import com.lycoris.loconautics.trainphysics.SableTrain;
+import com.lycoris.loconautics.trainphysics.drive.ConsistPower;
 import com.lycoris.loconautics.trainphysics.drive.SableTrainDriver;
+import com.lycoris.loconautics.trainphysics.drive.TrainPropulsion;
 import com.lycoris.loconautics.trainphysics.state.SableTrainRegistry;
 import dev.ryanhcode.sable.api.physics.handle.RigidBodyHandle;
 import dev.ryanhcode.sable.api.sublevel.ServerSubLevelContainer;
@@ -737,6 +741,7 @@ public final class Phase0aOrchestrator {
         double extraAeroDrag = aero.extraAeroDragAccelBps2();
         boolean nonElectrifiedMode = !isElectrifiedEmu;
         double nonElectrifiedClampLimitBps = Double.POSITIVE_INFINITY;
+        double nonElectrifiedCurveLiftBps = 0.0;
         int activeEnergizedMotors = (isElectrifiedEmu && p4a != null) ? p4a.activeEnergizedMotors() : 0;
 
         if (nonElectrifiedMode) {
@@ -747,6 +752,11 @@ public final class Phase0aOrchestrator {
             ceePropulsionActive = false;
             ceeTractionAccel = 0.0;
             nonElectrifiedClampLimitBps = effectiveControlLimitBps;
+            nonElectrifiedCurveLiftBps = resolveNonElectrifiedCurveLiftBps(
+                    consist,
+                    stage1b,
+                    effectiveControlLimitBps
+            );
             if (Double.isFinite(effectiveControlLimitBps)) {
                 double hardMargin = Phase3Config.nonElectrifiedOverspeedBrakeMarginBps();
                 double nonElecOverspeed = speedBps - effectiveControlLimitBps;
@@ -1210,7 +1220,8 @@ public final class Phase0aOrchestrator {
                 atoFinalApproachActive,
                 extraAeroDrag,
                 nonElectrifiedMode,
-                nonElectrifiedClampLimitBps
+                nonElectrifiedClampLimitBps,
+                nonElectrifiedCurveLiftBps
         );
         TrainPhysicsBridge.ObservationContext obs = new TrainPhysicsBridge.ObservationContext(
                 obsTick,
@@ -3031,5 +3042,116 @@ public final class Phase0aOrchestrator {
             ));
         }
         return sb.toString();
+    }
+
+    /**
+     * Computes the curve speed-cap lift target (b/s) for {@code NON_ELECTRIFIED} manual consists when
+     * Loconautics {@code ManualDrive#curveTop} artificially crushes targetSpeed down to Create's flat
+     * {@code trainTurningTopSpeed} (default 14.0 b/s) on every curve regardless of radius, cant, or
+     * tilting bogeys.
+     *
+     * <p>Eligibility:
+     * <ul>
+     *   <li>Vanilla Create {@link BogeyTier#STANDARD} bogeys on uncanted standard tracks remain untouched
+     *       at Loconautics' native {@code trainTurningTopSpeed} (14.0 b/s).</li>
+     *   <li>{@link BogeyTier#PASSIVE_TILTING}, {@link BogeyTier#ACTIVE_TILTING}, {@link BogeyTier#HIGH_SPEED},
+     *       or any consist on canted / High-Speed Slab track is eligible to lift up to
+     *       {@code min(uncappedEngineBps, effectiveControlLimitBps)} while the driver holds forward
+     *       throttle or cruise-lock (never while braking, reversing, or holding Space).</li>
+     * </ul>
+     */
+    private static double resolveNonElectrifiedCurveLiftBps(
+            TrainConsistSnapshot consist,
+            TiltingBogieController.ConsistDynamicsSnapshot stage1b,
+            double effectiveControlLimitBps
+    ) {
+        boolean eligible = stage1b.dominantBogeyTier() != BogeyTier.STANDARD
+                || stage1b.leadOnHighSpeedSlab()
+                || Math.abs(stage1b.leadCantRad()) >= 0.005;
+        if (!eligible) {
+            for (TiltingBogieController.CarDynamics cd : stage1b.perCar()) {
+                if (cd.bogeyTier() != BogeyTier.STANDARD
+                        || cd.onHighSpeedSlab()
+                        || Math.abs(cd.cantRad()) >= 0.005) {
+                    eligible = true;
+                    break;
+                }
+            }
+        }
+        if (!eligible) {
+            return 0.0;
+        }
+
+        ConsistPower.Result powerRes = null;
+        for (TrainConsistSnapshot.CarSnapshot car : consist.cars()) {
+            ConsistPower.Result r = ConsistPower.resultFor(car.train());
+            if (r != null && r.anyPowered()) {
+                powerRes = r;
+                break;
+            }
+        }
+        if (powerRes == null || !powerRes.anyPowered()) {
+            return 0.0;
+        }
+
+        double railSumBpt = 0.0;
+        double strengthSum = 0.0;
+        int poweredAxles = 0;
+        for (ConsistPower.Axle axle : powerRes.axles()) {
+            if (axle.powered() && axle.strength() > 1.0e-6) {
+                railSumBpt += Math.abs(axle.railSpeed());
+                strengthSum += Math.abs(axle.strength());
+                poweredAxles++;
+            }
+        }
+        if (poweredAxles == 0) {
+            return 0.0;
+        }
+        double avgRailBpt = railSumBpt / poweredAxles;
+        double rpmFrac = Mth.clamp((strengthSum / poweredAxles) / 256.0, 0.0, 1.0);
+        double gearedScaledBpt = powerRes.gearedTopBpt() * rpmFrac;
+        double ceilingBpt = Math.max(0.0, TrainPropulsion.speedCeilingMps()) / 20.0;
+        double uncappedEngineBps = Math.min(ceilingBpt, Math.max(avgRailBpt, gearedScaledBpt)) * 20.0;
+        if (uncappedEngineBps <= 0.05) {
+            return 0.0;
+        }
+
+        boolean anyForwardHeld = false;
+        boolean anyCruiseLocked = false;
+        double maxCruiseBps = 0.0;
+        for (TrainConsistSnapshot.CarSnapshot car : consist.cars()) {
+            ServerSubLevel sub = car.subLevel();
+            if (sub == null || sub.isRemoved()) {
+                continue;
+            }
+            for (AnalogControllerBlockEntity ctrl : SubLevelBlocks.findAll(sub, AnalogControllerBlockEntity.class)) {
+                if (ctrl.isScheduleControlled() || (!ctrl.hasUser() && !ctrl.isLocked())) {
+                    continue;
+                }
+                if (ctrl.isSpaceHeld() || ctrl.heldInput() < 0) {
+                    return 0.0;
+                }
+                if (ctrl.heldInput() > 0) {
+                    anyForwardHeld = true;
+                } else if (ctrl.isLocked() && Double.isFinite(ctrl.cruiseSpeed())) {
+                    anyCruiseLocked = true;
+                    maxCruiseBps = Math.max(maxCruiseBps, Math.abs(ctrl.cruiseSpeed()) * 20.0);
+                }
+            }
+        }
+
+        double desiredBps;
+        if (anyForwardHeld) {
+            desiredBps = uncappedEngineBps;
+        } else if (anyCruiseLocked && maxCruiseBps > 0.05) {
+            desiredBps = Math.min(maxCruiseBps, uncappedEngineBps);
+        } else {
+            return 0.0;
+        }
+
+        if (Double.isFinite(effectiveControlLimitBps)) {
+            desiredBps = Math.min(desiredBps, Math.max(0.0, effectiveControlLimitBps));
+        }
+        return Math.max(0.0, desiredBps);
     }
 }
