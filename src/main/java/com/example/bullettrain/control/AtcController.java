@@ -152,10 +152,17 @@ public final class AtcController {
             scanCrossedTransponders(level, cursor, st, obsTick);
         }
 
+        double opMaxBps = Phase2Config.operationalMaxSpeedBps();
+        if (profile != null
+                && Double.isFinite(profile.propulsion().operationalMaxSpeedBps())
+                && profile.propulsion().operationalMaxSpeedBps() > 0.0) {
+            opMaxBps = Math.min(opMaxBps, profile.propulsion().operationalMaxSpeedBps());
+        }
+
         if (!computer.atcOperational() || cursor.isDerailed() || cursor.graph() == null || cursor.noseEdge() == null) {
             return new AtcSnapshot(
                     false,
-                    Phase2Config.operationalMaxSpeedBps(),
+                    opMaxBps,
                     computer.ebLatched() ? "eb_latched" : "atc_offline",
                     0.0,
                     Double.POSITIVE_INFINITY,
@@ -183,7 +190,6 @@ public final class AtcController {
             // Add conservative braking margin on steep downhill grade warning
             baseServiceDecel = Math.max(1.5, baseServiceDecel - 0.15 * st.gradeWarningPct);
         }
-        double opMaxBps = Phase2Config.operationalMaxSpeedBps();
         double lookaheadMax = Phase2Config.atcLookaheadDistanceB();
         double blockMarginB = Phase2Config.atcBlockSafetyMarginB();
 

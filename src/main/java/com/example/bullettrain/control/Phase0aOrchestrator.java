@@ -484,6 +484,19 @@ public final class Phase0aOrchestrator {
         lastDecisions.put(consistId, decision);
 
         // =====================================================================
+        // Step 2B-pre (Stage 2A): Evaluate TrainComputer 3-axis status & EB latch BEFORE tilting
+        //                         so Active Tilting strictly requires 128 RPM (atoOperational) and
+        //                         falls back safely to Passive Tilting when offline/unequipped.
+        // =====================================================================
+        boolean phase2Enabled = Phase2Config.enabled();
+        boolean controlLinkActive = consistStep15 == null || consistStep15.controlLinkActive();
+        TrainComputerMonitor.ComputerSnapshot computer = phase2Enabled
+                ? computerMonitor.evaluate(consist, speedBps, controlLinkActive, atoController.isEnabled(consistId))
+                : TrainComputerMonitor.ComputerSnapshot.unequipped();
+        lastComputerSnapshots.put(consistId, computer);
+        boolean activeTiltAllowed = !phase2Enabled || computer.atoOperational();
+
+        // =====================================================================
         // Step 2B (Stage 1B + Stage 3C): RollingStockProfile resolution + Continuous cant,
         //         turnout, roll-rate, tilting bogey & hunting
         // =====================================================================
@@ -499,7 +512,7 @@ public final class Phase0aOrchestrator {
         long profileReloadGen = RollingStockProfileManager.reloadGeneration();
 
         TiltingBogieController.ConsistDynamicsSnapshot stage1b =
-                tiltingController.evaluateConsist(level, consist, cursor, speedBps, profile);
+                tiltingController.evaluateConsist(level, consist, cursor, speedBps, profile, activeTiltAllowed);
         if (stage1b.dominantBogeyTier() != priorBogeyTier) {
             RollingStockProfile refined = RollingStockProfileManager.resolveForConsist(
                     consistId,
@@ -509,7 +522,7 @@ public final class Phase0aOrchestrator {
             );
             if (!refined.id().equals(profile.id())) {
                 profile = refined;
-                stage1b = tiltingController.evaluateConsist(level, consist, cursor, speedBps, profile);
+                stage1b = tiltingController.evaluateConsist(level, consist, cursor, speedBps, profile, activeTiltAllowed);
             }
         }
         lastStage1bDynamics.put(consistId, stage1b);
@@ -528,15 +541,9 @@ public final class Phase0aOrchestrator {
         }
 
         // =====================================================================
-        // Step 2C (Stage 2A): TrainComputer 3-axis & Server-Side EB Latch, Digital ATC, ATO
+        // Step 2C (Stage 2A): Digital ATC & ATO
         //                     Strict Priority: [1] Server Engine Protection > [2] Digital ATC > [3] ATO / Manual
         // =====================================================================
-        boolean phase2Enabled = Phase2Config.enabled();
-        boolean controlLinkActive = consistStep15 == null || consistStep15.controlLinkActive();
-        TrainComputerMonitor.ComputerSnapshot computer = phase2Enabled
-                ? computerMonitor.evaluate(consist, speedBps, controlLinkActive, atoController.isEnabled(consistId))
-                : TrainComputerMonitor.ComputerSnapshot.unequipped();
-        lastComputerSnapshots.put(consistId, computer);
 
         AtcController.AtcSnapshot atc = phase2Enabled
                 ? atcController.evaluate(
@@ -593,13 +600,7 @@ public final class Phase0aOrchestrator {
         Double manualServiceBrake = serviceBrakeDemands.get(consistId);
         boolean benchActive = benchTargetBps != null && benchTargetBps > 0.0;
 
-        boolean usePhase1PowerModel = Phase1Config.enabled()
-                && (consist.isMultiCar()
-                        || phase1aTelemetryLogger.isRecording()
-                        || phase2aTelemetryLogger.isRecording()
-                        || phase2bTelemetryLogger.isRecording()
-                        || phase3aTelemetryLogger.isRecording()
-                        || phase3cTelemetryLogger.isRecording());
+        boolean usePhase1PowerModel = Phase1Config.enabled() && !phase0bTelemetryLogger.isRecording();
         double powerScale = usePhase1PowerModel
                 ? Phase1Config.mechanicalPowerScale()
                 : Phase0bConfig.mechanicalPowerScale();

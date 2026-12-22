@@ -1,6 +1,7 @@
 package com.example.bullettrain.control;
 
 import com.example.bullettrain.bridge.loconautics.TrainPhysicsBridge;
+import com.example.bullettrain.config.Phase2Config;
 import com.lycoris.loconautics.common.sable.SubLevelBlocks;
 import com.lycoris.loconautics.content.analogcontroller.AnalogControllerBlock;
 import com.lycoris.loconautics.content.analogcontroller.AnalogControllerBlockEntity;
@@ -209,7 +210,7 @@ public final class EmuManualDriveController {
 
         double cappedLimit = Double.isFinite(effectiveControlLimitBps)
                 ? Math.max(0.0, effectiveControlLimitBps)
-                : 80.0;
+                : Phase2Config.operationalMaxSpeedBps();
         double throttleFraction = Mth.clamp(input.maxPower / 15.0, 0.1, 1.0);
         double maxForwardTarget = cappedLimit * throttleFraction;
         double maxReverseTarget = Math.min(cappedLimit, MAX_REVERSE_SPEED_BPS * throttleFraction);

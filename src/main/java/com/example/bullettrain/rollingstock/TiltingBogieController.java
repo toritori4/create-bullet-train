@@ -168,16 +168,31 @@ public final class TiltingBogieController {
         return evaluateConsist(level, consist, cursor, speedBps, null);
     }
 
-    /**
-     * Evaluates continuous cant, tilting bogey response, turnout enforcement, hunting oscillation, and
-     * forward braking-pattern speed limits for an entire coupled consist on the server main thread.
-     */
     public ConsistDynamicsSnapshot evaluateConsist(
             ServerLevel level,
             TrainConsistSnapshot consist,
             TrackCursor cursor,
             double speedBps,
             @Nullable RollingStockProfile profile
+    ) {
+        return evaluateConsist(level, consist, cursor, speedBps, profile, true);
+    }
+
+    /**
+     * Evaluates continuous cant, tilting bogey response, turnout enforcement, hunting oscillation, and
+     * forward braking-pattern speed limits for an entire coupled consist on the server main thread.
+     *
+     * <p>When {@code activeTiltAllowed} is {@code false} (onboard {@code TrainComputer} unequipped,
+     * below 128 RPM, or powered down without backup), any {@link BogeyTier#ACTIVE_TILTING} bogey
+     * safely degrades to {@link BogeyTier#PASSIVE_TILTING} limits and lag dynamics.
+     */
+    public ConsistDynamicsSnapshot evaluateConsist(
+            ServerLevel level,
+            TrainConsistSnapshot consist,
+            TrackCursor cursor,
+            double speedBps,
+            @Nullable RollingStockProfile profile,
+            boolean activeTiltAllowed
     ) {
         HighSpeedTrackSavedData cantData = HighSpeedTrackSavedData.get(level);
         UUID consistId = consist.consistId();
@@ -189,7 +204,10 @@ public final class TiltingBogieController {
         boolean anyHunting = false;
         double maxHuntingAmp = 0.0;
 
-        BogeyTier dominantTier = overrideTier != null ? overrideTier : BogeyTier.STANDARD;
+        BogeyTier effectiveOverrideTier = (overrideTier == BogeyTier.ACTIVE_TILTING && !activeTiltAllowed)
+                ? BogeyTier.PASSIVE_TILTING
+                : overrideTier;
+        BogeyTier dominantTier = effectiveOverrideTier != null ? effectiveOverrideTier : BogeyTier.STANDARD;
         double leadCurv = 0.0;
         double leadCant = 0.0;
         double leadSlope = 0.0;
@@ -209,7 +227,10 @@ public final class TiltingBogieController {
 
         for (int i = 0; i < consist.cars().size(); i++) {
             TrainConsistSnapshot.CarSnapshot carSnap = consist.cars().get(i);
-            BogeyTier tier = overrideTier != null ? overrideTier : detectCarBogeyTier(carSnap);
+            BogeyTier rawTier = overrideTier != null ? overrideTier : detectCarBogeyTier(carSnap);
+            BogeyTier tier = (rawTier == BogeyTier.ACTIVE_TILTING && !activeTiltAllowed)
+                    ? BogeyTier.PASSIVE_TILTING
+                    : rawTier;
             if (i == 0) {
                 dominantTier = tier;
             }
