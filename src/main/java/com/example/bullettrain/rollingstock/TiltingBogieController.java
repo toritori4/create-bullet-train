@@ -11,12 +11,14 @@ import com.example.bullettrain.track.CantEdgeConfig;
 import com.example.bullettrain.track.HighSpeedTrackSavedData;
 import com.example.bullettrain.track.ModTrackMaterials;
 import com.example.bullettrain.track.TrackEdgeKey;
+import com.lycoris.loconautics.common.sable.SubLevelBlocks;
 import com.lycoris.loconautics.trainphysics.SableTrain;
 import com.lycoris.loconautics.trainphysics.rail.RailCarriage;
 import com.simibubi.create.content.trains.entity.TravellingPoint;
 import com.simibubi.create.content.trains.graph.TrackEdge;
 import com.simibubi.create.content.trains.graph.TrackGraph;
 import com.simibubi.create.content.trains.graph.TrackNode;
+import dev.ryanhcode.sable.companion.math.BoundingBox3ic;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -24,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import javax.annotation.Nullable;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.state.BlockState;
@@ -301,10 +304,12 @@ public final class TiltingBogieController {
             }
             double sameSignTilt = 0.0;
             if (Math.abs(curv) > CantMath.CURVATURE_EPS && tier.isTilting()) {
-                // Visual roll & comfort keep real 1st-order pendulum lag (actualTiltRad), while curve speed
-                // protection uses max(|actual|, 0.85*|target|) for passive tilting so Tick-1 curve entry
-                // matches lookahead continuously without cliff-dropping to STANDARD speed.
-                double tiltMag = resolveEffectiveCurveTiltRad(tier, state.actualTiltRad, targetTiltRad);
+                // Visual roll & comfort keep real velocity-dependent 1st-order pendulum lag (actualTiltRad),
+                // while structural curve speed limit credits the bogey's capable tilt (max(|actual|, 0.85*maxTilt)
+                // for passive, maxTilt for active) so v_max(R, cant, bogey) has no circular low-speed drop
+                // and stays strictly continuous with lookahead / ATC at every speed.
+                double maxTilt = resolveMaxTiltRad(tier, profile);
+                double tiltMag = resolveEffectiveCurveTiltRad(tier, state.actualTiltRad, maxTilt);
                 double tiltContribution = tiltMag * Math.signum(curv);
                 sameSignTilt = (curv >= 0.0) ? tiltContribution : -tiltContribution;
             }
@@ -792,19 +797,49 @@ public final class TiltingBogieController {
     private static BogeyTier detectCarBogeyTier(TrainConsistSnapshot.CarSnapshot carSnap) {
         ServerSubLevel sub = carSnap.subLevel();
         SableTrain.Car car = carSnap.train().car();
-        if (sub == null || car == null || car.bogeys() == null) {
+        if (sub == null || sub.isRemoved() || car == null) {
             return BogeyTier.STANDARD;
         }
+        var plot = sub.getPlot();
+        BlockPos plotCenter = plot != null ? plot.getCenterBlock() : null;
+        BoundingBox3ic plotBb = plot != null ? plot.getBoundingBox() : null;
+
         BogeyTier best = BogeyTier.STANDARD;
-        for (SableTrain.Bogey bogey : car.bogeys()) {
-            if (bogey == null || bogey.localPos() == null) {
-                continue;
+        // 1. Primary path (exact Loconautics BogeyVisualUpdates convention):
+        //    SableTrain.Bogey#localPos() is offset relative to ServerLevelPlot#getCenterBlock(),
+        //    NOT raw host-world coordinates.
+        if (car.bogeys() != null) {
+            for (SableTrain.Bogey bogey : car.bogeys()) {
+                if (bogey == null || bogey.localPos() == null) {
+                    continue;
+                }
+                BlockPos plotPos = plotCenter != null ? plotCenter.offset(bogey.localPos()) : bogey.localPos();
+                BlockState bs = sub.getLevel().getBlockState(plotPos);
+                if (bs.getBlock() instanceof BulletTrainBogeyBlock btBogey) {
+                    BogeyTier t = btBogey.getBogeyTier();
+                    if (t.ordinal() > best.ordinal()) {
+                        best = t;
+                    }
+                }
             }
-            BlockState bs = sub.getLevel().getBlockState(bogey.localPos());
-            if (bs.getBlock() instanceof BulletTrainBogeyBlock btBogey) {
-                BogeyTier t = btBogey.getBogeyTier();
-                if (t.ordinal() > best.ordinal()) {
-                    best = t;
+        }
+        // 2. O(1) cached fallback via SubLevelBlocks (strictly bounded to this car's plot AABB)
+        if (best == BogeyTier.STANDARD && plotBb != null) {
+            for (BulletTrainBogeyBlockEntity bogeyBe : SubLevelBlocks.findAll(sub, BulletTrainBogeyBlockEntity.class)) {
+                if (bogeyBe == null || bogeyBe.isRemoved()) {
+                    continue;
+                }
+                BlockPos pos = bogeyBe.getBlockPos();
+                if (pos.getX() < plotBb.minX() || pos.getX() > plotBb.maxX()
+                        || pos.getY() < plotBb.minY() || pos.getY() > plotBb.maxY()
+                        || pos.getZ() < plotBb.minZ() || pos.getZ() > plotBb.maxZ()) {
+                    continue;
+                }
+                if (bogeyBe.getBlockState().getBlock() instanceof BulletTrainBogeyBlock btBogey) {
+                    BogeyTier t = btBogey.getBogeyTier();
+                    if (t.ordinal() > best.ordinal()) {
+                        best = t;
+                    }
                 }
             }
         }
