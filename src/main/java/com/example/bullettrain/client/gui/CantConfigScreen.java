@@ -197,9 +197,10 @@ public final class CantConfigScreen extends AbstractSimiScreen {
             );
             int halfDeg = Mth.clamp((int) Math.round(Math.toDegrees(eqRad) * 2.0), -maxHalfDeg, maxHalfDeg);
             this.cantHalfDeg = halfDeg;
-            this.autoEquilibriumSelected = true;
             this.cantScroll.setState(halfDeg);
             this.cantScroll.onChanged();
+            // B-26: Set AFTER cantScroll.onChanged() because the scroll callback clears autoEquilibriumSelected
+            this.autoEquilibriumSelected = true;
             refreshPreview();
         });
 

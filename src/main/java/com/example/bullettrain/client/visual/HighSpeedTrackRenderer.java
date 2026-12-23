@@ -66,6 +66,22 @@ public final class HighSpeedTrackRenderer extends SafeBlockEntityRenderer<HighSp
                 .renderInto(ms, vb);
         ms.popPose();
 
+        // B-26: Mirror HighSpeedTrackVisual junction foundation skirt when Flywheel is OFF
+        if (Math.abs(boundaryCant) > 0.005) {
+            float skirtH = (float) Math.max(0.14, CantMath.outerRailElevationBlocks(boundaryCant) + 0.14);
+            ms.pushPose();
+            ms.translate(0.0, boundaryLift, 0.0);
+            CachedBuffers.block(skirtBlock)
+                    .translate(0.5f, 0.05f, 0.5f)
+                    .rotateY(axisYaw)
+                    .rotateZ((float) boundaryCant)
+                    .scale(2.15f, skirtH, 1.35f)
+                    .translate(-0.5f, -1.0f, -0.5f)
+                    .light(light)
+                    .renderInto(ms, vb);
+            ms.popPose();
+        }
+
         // 2. Primary canted curves
         for (BezierConnection bc : be.getConnections().values()) {
             if (bc == null || !bc.isPrimary()) {

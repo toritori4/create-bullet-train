@@ -344,6 +344,9 @@ public class TransponderEdgePoint extends TrackEdgePoint {
             if (nbt.contains("BackSide")) {
                 this.backSide = readSideNbt(nbt.getCompound("BackSide"), dimensions);
             }
+            // B-28: Preserve migrated legacy bidirectional flag across subsequent restarts until explicitly paired
+            this.legacyBidirectional = nbt.getBoolean("LegacyBidirectional")
+                    && (this.frontSide == null || this.backSide == null);
         } else if (nbt.contains("BlockEntityPos")) {
             // Legacy SingleBlockEntityEdgePoint migration
             BlockPos legacyPos = NBTHelper.readBlockPos(nbt, "BlockEntityPos");

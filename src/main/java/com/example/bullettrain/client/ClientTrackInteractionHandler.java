@@ -30,6 +30,7 @@ import net.createmod.catnip.gui.ScreenOpener;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
@@ -110,8 +111,10 @@ public final class ClientTrackInteractionHandler {
         if (player == null || level == null) {
             return;
         }
-        // Stage 3B: Catenary Stringer curved Bezier midpoint selection (ZERO conflict with Create Wrench!)
-        if (player.getMainHandItem().is(ModItems.CATENARY_STRINGER.get()) && !player.isShiftKeyDown()) {
+        // Stage 3B / B-29: Catenary Stringer curved Bezier midpoint selection (mainhand OR offhand, ZERO conflict with Wrench!)
+        ItemStack heldStringer = findHeldStringer(player);
+        boolean mainHandWrench = AllItems.WRENCH.isIn(player.getMainHandItem());
+        if (!heldStringer.isEmpty() && !mainHandWrench && !player.isShiftKeyDown()) {
             TrackBlockOutline.BezierPointSelection selection = TrackBlockOutline.result;
             if (selection != null && selection.blockEntity() != null && selection.loc() != null) {
                 event.setCanceled(true);
@@ -159,7 +162,8 @@ public final class ClientTrackInteractionHandler {
         if (player == null || !player.isShiftKeyDown()) {
             return;
         }
-        if (!player.getMainHandItem().is(ModItems.CATENARY_STRINGER.get())) {
+        ItemStack heldStringer = findHeldStringer(player);
+        if (heldStringer.isEmpty()) {
             return;
         }
         double scrollY = event.getScrollDeltaY();
@@ -168,7 +172,7 @@ public final class ClientTrackInteractionHandler {
             return;
         }
         event.setCanceled(true);
-        CatenaryStringerState state = CatenaryStringerItem.getState(player.getMainHandItem());
+        CatenaryStringerState state = CatenaryStringerItem.getState(heldStringer);
         CatenaryStringerState.WireHeightPreset nextPreset = state.heightPreset().step(step);
         ModNetworking.sendCatenaryStringerActionToServer(
                 CatenaryStringerActionPayload.updateSettings(
@@ -177,6 +181,18 @@ public final class ClientTrackInteractionHandler {
                         nextPreset.encodedValue()
                 )
         );
+    }
+
+    private static ItemStack findHeldStringer(LocalPlayer player) {
+        ItemStack main = player.getMainHandItem();
+        if (main.is(ModItems.CATENARY_STRINGER.get())) {
+            return main;
+        }
+        ItemStack off = player.getOffhandItem();
+        if (off.is(ModItems.CATENARY_STRINGER.get())) {
+            return off;
+        }
+        return ItemStack.EMPTY;
     }
 
     private static void onTrackCantSynced(Set<TrackEdgeKey> updatedKeys) {

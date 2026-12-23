@@ -20,6 +20,9 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Quaterniond;
+import org.joml.Quaternionf;
+import org.joml.Vector3d;
 
 /**
  * Fallback {@link SafeBlockEntityRenderer} for {@link PantographBlockEntity} / {@link BogeyPantographBlockEntity}
@@ -51,6 +54,11 @@ public final class BogeyPantographRenderer<T extends PantographBlockEntity> exte
 
         float ext = be.isManualRaised() ? 1.0f : 0.0f;
         float targetTopY = PantographKinematics.DEFAULT_RAISED_CONTACT_TOP_Y;
+        Quaternionf counterRoll = new Quaternionf();
+        boolean hasCounterRoll = false;
+        float lateralCenterFixX = 0.0f;
+        float liftCompY = 0.0f;
+        float lateralCenterFixZ = 0.0f;
 
         SubLevelContainer container = SubLevelContainer.getContainer(be.getLevel());
         BlockPos pos = be.getBlockPos();
@@ -72,6 +80,29 @@ public final class BogeyPantographRenderer<T extends PantographBlockEntity> exte
                         );
                     }
                 }
+                // B-26: Mirror BogeyPantographVisual horizontal counter-roll stabilization when Flywheel is OFF
+                ClientVisualRollTracker.AppliedRoll applied = ClientVisualRollTracker.get(cs.getUniqueId());
+                if (applied != null && Math.abs(applied.totalRollRad) > 1.0e-5f) {
+                    Quaterniond qBaseInv = new Quaterniond(applied.baseOrientation).conjugate();
+                    Quaterniond qRollInv = new Quaterniond(applied.worldRoll).conjugate();
+                    Quaterniond qCounter = new Quaterniond(qBaseInv).mul(qRollInv).mul(applied.baseOrientation);
+                    counterRoll.set((float) qCounter.x, (float) qCounter.y, (float) qCounter.z, (float) qCounter.w);
+                    hasCounterRoll = true;
+
+                    double roofHeight = applied.hasPivotLocal
+                            ? Math.max(0.5, (pos.getY() + 0.5) - applied.pivotLocal.y)
+                            : 3.2;
+                    double worldRightX = -applied.worldFwdZ;
+                    double worldRightZ = applied.worldFwdX;
+                    double shiftMag = -roofHeight * Math.sin(applied.totalRollRad);
+                    double worldDy = roofHeight * (1.0 - Math.cos(applied.totalRollRad)) - applied.innerRailLift;
+                    Vector3d localShift = new Vector3d(worldRightX * shiftMag, worldDy, worldRightZ * shiftMag);
+                    qRollInv.transform(localShift);
+                    qBaseInv.transform(localShift);
+                    lateralCenterFixX = (float) localShift.x;
+                    liftCompY = (float) localShift.y;
+                    lateralCenterFixZ = (float) localShift.z;
+                }
             }
         }
 
@@ -80,6 +111,13 @@ public final class BogeyPantographRenderer<T extends PantographBlockEntity> exte
         var vb = buffer.getBuffer(RenderType.cutoutMipped());
         CachedBuffers.partial(isBogey ? ModPartialModels.BOGEY_PANTOGRAPH_BASE : ModPartialModels.PANTOGRAPH_BASE, state)
                 .center().rotateY(yawRad).uncenter().light(light).renderInto(ms, vb);
+
+        ms.pushPose();
+        if (hasCounterRoll) {
+            ms.translate(lateralCenterFixX + 0.5f, liftCompY + 0.5f, lateralCenterFixZ + 0.5f);
+            ms.mulPose(counterRoll);
+            ms.translate(-0.5f, -0.5f, -0.5f);
+        }
 
         CachedBuffers.partial(ModPartialModels.PANTOGRAPH_LOWER_ARM, state)
                 .center()
@@ -108,5 +146,7 @@ public final class BogeyPantographRenderer<T extends PantographBlockEntity> exte
                 .translate(-0.5f, -PantographKinematics.COLLECTOR_WRIST_Y, -0.5f)
                 .light(light)
                 .renderInto(ms, vb);
+
+        ms.popPose();
     }
 }

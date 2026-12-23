@@ -1,6 +1,7 @@
 package com.example.bullettrain.client.ponder;
 
 import com.example.bullettrain.registry.ModItems;
+import com.example.bullettrain.track.TransponderBlockEntity;
 import com.simibubi.create.AllItems;
 import com.simibubi.create.foundation.ponder.CreateSceneBuilder;
 import net.createmod.catnip.math.Pointing;
@@ -162,9 +163,9 @@ public final class BulletTrainPonderScenes {
         Selection hsBogey = util.select().position(2, 2, 2);
         Selection passiveBogey = util.select().position(4, 2, 2);
         Selection activeBogey = util.select().position(6, 2, 2);
-        Selection kineticRow = util.select().fromTo(2, 1, 0, 6, 1, 0);
+        Selection kineticRow = util.select().fromTo(2, 1, 0, 5, 1, 0).add(util.select().position(4, 1, 1));
         Selection computerPos = util.select().position(4, 1, 0);
-        Selection backupPos = util.select().position(5, 1, 0).add(util.select().position(6, 1, 0));
+        Selection backupPos = util.select().position(4, 1, 1).add(util.select().position(5, 1, 0));
 
         scene.world().showSection(trackLine, Direction.DOWN);
         scene.idle(10);
@@ -184,7 +185,7 @@ public final class BulletTrainPonderScenes {
         scene.idle(95);
 
         scene.world().showSection(kineticRow, Direction.SOUTH);
-        scene.world().setKineticSpeed(util.select().fromTo(2, 1, 0, 4, 1, 0), 128);
+        scene.world().setKineticSpeed(util.select().fromTo(2, 1, 0, 5, 1, 0), 128);
         scene.idle(15);
 
         scene.overlay().showOutline(PonderPalette.FAST, "train_comp", computerPos, 75);
@@ -201,7 +202,7 @@ public final class BulletTrainPonderScenes {
                 .showText(85)
                 .text("Pair it with a Compact UPS or Flywheel for backup ride-through during brief power dips before the failsafe emergency brake triggers.")
                 .placeNearTarget()
-                .pointAt(util.vector().topOf(5, 1, 0))
+                .pointAt(util.vector().topOf(4, 1, 1))
                 .attachKeyFrame();
         scene.idle(95);
 
@@ -220,8 +221,8 @@ public final class BulletTrainPonderScenes {
         scene.idle(10);
 
         Selection trackLine = util.select().fromTo(1, 1, 2, 7, 1, 2);
-        Selection transA = util.select().position(3, 1, 1);
-        Selection transB = util.select().position(5, 1, 3);
+        Selection transA = util.select().position(4, 1, 1);
+        Selection transB = util.select().position(4, 1, 3);
         Selection polesAndHolders = util.select().fromTo(1, 1, 0, 1, 6, 2)
                 .add(util.select().fromTo(7, 1, 0, 7, 6, 2));
 
@@ -235,18 +236,19 @@ public final class BulletTrainPonderScenes {
                 .showText(80)
                 .text("Link an ATC/ATO Transponder to a track to display a directional arrow plate and enforce TSR speed limits, stop/pass modes, or dead sections.")
                 .placeNearTarget()
-                .pointAt(util.vector().topOf(3, 1, 1))
+                .pointAt(util.vector().topOf(4, 1, 1))
                 .attachKeyFrame();
         scene.idle(90);
 
         scene.world().showSection(transB, Direction.DOWN);
+        scene.world().modifyBlockEntityNBT(transA, TransponderBlockEntity.class, nbt -> nbt.putString("Overlay", "DUAL"));
         scene.idle(12);
         scene.overlay().showOutline(PonderPalette.GREEN, "trans_b", transB, 70);
         scene.overlay()
                 .showText(80)
                 .text("Place a second Transponder facing the opposite direction on the same track position to enable bidirectional single-track ATC protection.")
                 .placeNearTarget()
-                .pointAt(util.vector().topOf(5, 1, 3))
+                .pointAt(util.vector().topOf(4, 1, 3))
                 .attachKeyFrame();
         scene.idle(90);
 

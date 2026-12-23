@@ -986,11 +986,37 @@ public final class SplineChunkPreloader {
     }
 
     private void decrementEffectiveCoverage(ResourceKey<Level> dim, int tier, int cx, int cz, int distance) {
-        decrementCoverageMap(effectiveLoadedRefCounts.get(dim), cx, cz, distance);
-        decrementCoverageMap((tier == TIER_1_OCCUPANCY ? tier1EffectiveRefCounts : tier2EffectiveRefCounts).get(dim), cx, cz, distance);
+        Long2IntOpenHashMap effMap = effectiveLoadedRefCounts.get(dim);
+        Long2LongOpenHashMap timers = chunkReadySinceTicks.get(dim);
+        decrementCoverageMap(effMap, timers, cx, cz, distance);
+        Map<ResourceKey<Level>, Long2IntOpenHashMap> tierMapHolder =
+                (tier == TIER_1_OCCUPANCY ? tier1EffectiveRefCounts : tier2EffectiveRefCounts);
+        Long2IntOpenHashMap tierMap = tierMapHolder.get(dim);
+        decrementCoverageMap(tierMap, null, cx, cz, distance);
+
+        // B-28: Reclaim empty per-dimension tracking maps once all tickets in this dimension are released
+        if (effMap != null && effMap.isEmpty()) {
+            effectiveLoadedRefCounts.remove(dim);
+            if (timers != null && timers.isEmpty()) {
+                chunkReadySinceTicks.remove(dim);
+            }
+            LongOpenHashSet knownGen = knownGeneratedChunksByDim.get(dim);
+            if (knownGen != null && knownGen.size() > 4096) {
+                knownGeneratedChunksByDim.remove(dim);
+            }
+        }
+        if (tierMap != null && tierMap.isEmpty()) {
+            tierMapHolder.remove(dim);
+        }
     }
 
-    private static void decrementCoverageMap(Long2IntOpenHashMap refCounts, int cx, int cz, int distance) {
+    private static void decrementCoverageMap(
+            Long2IntOpenHashMap refCounts,
+            @javax.annotation.Nullable Long2LongOpenHashMap readinessTimers,
+            int cx,
+            int cz,
+            int distance
+    ) {
         if (refCounts == null) {
             return;
         }
@@ -1001,6 +1027,9 @@ public final class SplineChunkPreloader {
                 int prev = refCounts.get(posLong);
                 if (prev <= 1) {
                     refCounts.remove(posLong);
+                    if (readinessTimers != null) {
+                        readinessTimers.remove(posLong);
+                    }
                 } else {
                     refCounts.put(posLong, prev - 1);
                 }

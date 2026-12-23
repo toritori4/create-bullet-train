@@ -244,8 +244,7 @@ public final class HighSpeedTrackSavedData extends SavedData {
      * removal, or {@code BezierConnection} add/remove).
      */
     public int recalculateAroundPos(ServerLevel level, BlockPos pos) {
-        Set<TrackNode> foundNodes = new HashSet<>();
-        TrackGraph foundGraph = null;
+        Map<TrackGraph, Set<TrackNode>> nodesByGraph = new LinkedHashMap<>();
         Vec3 center = Vec3.atCenterOf(pos);
 
         for (TrackGraph graph : Create.RAILWAYS.trackNetworks.values()) {
@@ -256,16 +255,29 @@ public final class HighSpeedTrackSavedData extends SavedData {
                 if (loc.getLocation().distanceToSqr(center) <= 4.0) {
                     TrackNode node = graph.locateNode(loc);
                     if (node != null) {
-                        foundNodes.add(node);
-                        foundGraph = graph;
+                        nodesByGraph.computeIfAbsent(graph, g -> new HashSet<>()).add(node);
                     }
                 }
             }
         }
-        if (foundGraph == null || foundNodes.isEmpty()) {
+        if (nodesByGraph.isEmpty()) {
+            // B-28: Even when the last track node at this position was deleted, still prune orphaned cant entries
+            List<TrackEdgeKey> pruned = pruneMissingEdgesForDimension(level);
+            if (!pruned.isEmpty()) {
+                Map<TrackEdgeKey, CantEdgeConfig> removals = new LinkedHashMap<>();
+                for (TrackEdgeKey removedKey : pruned) {
+                    removals.put(removedKey, null);
+                }
+                setDirty();
+                ModNetworking.sendToDimension(level, new SyncTrackCantPayload(false, null, removals));
+            }
             return 0;
         }
-        return recalculateOneHopAroundNodes(level, foundGraph, foundNodes);
+        int totalUpdated = 0;
+        for (Map.Entry<TrackGraph, Set<TrackNode>> entry : nodesByGraph.entrySet()) {
+            totalUpdated += recalculateOneHopAroundNodes(level, entry.getKey(), entry.getValue());
+        }
+        return totalUpdated;
     }
 
     /**

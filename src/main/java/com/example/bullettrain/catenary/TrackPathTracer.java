@@ -934,8 +934,7 @@ public final class TrackPathTracer {
         Vec3 wa = a.wireWorldPos();
         Vec3 wb = b.wireWorldPos();
         double spanLen = wa.distanceTo(wb);
-        double targetHeight = CatenaryStringerState.WireHeightPreset.fromEncoded(wireHeightOffset).wireHeightBlocks();
-        double[] errs = computeSpanChordErrors(samples, a.s(), b.s(), wa, wb, targetHeight);
+        double[] errs = computeSpanChordErrors(samples, a.s(), b.s(), wa, wb, a.railPos().y, b.railPos().y);
         // Only trigger vertical bisection if vertical deviation approaches pantograph reach (1.90 b)
         // OR if neither endpoint is a pre-existing reused holder (whose fixed Y may sit at trackY+6 -> wire +7.375 b).
         double vertTrigger = (a.reuseExisting() || b.reuseExisting()) ? 1.90 : maxVertErr;
@@ -1082,18 +1081,28 @@ public final class TrackPathTracer {
         }
     }
 
+    /**
+     * Computes maximum horizontal and vertical chord errors between the straight wire {@code wa -> wb}
+     * and dense track samples over {@code [startS, endS]} using endpoint-interpolated relative wire height
+     * (so {@code AUTO_TUNNEL} low-ceiling spans do not trigger false 8x bisection while grade changes still
+     * bisect accurately, B-28).
+     */
     private static double[] computeSpanChordErrors(
             List<PathSample> samples,
             double startS,
             double endS,
             Vec3 wa,
             Vec3 wb,
-            double targetWireHeight
+            double startRailY,
+            double endRailY
     ) {
         double abX = wb.x - wa.x;
         double abY = wb.y - wa.y;
         double abZ = wb.z - wa.z;
         double abLenSqr = abX * abX + abY * abY + abZ * abZ;
+        double relHa = wa.y - startRailY;
+        double relHb = wb.y - endRailY;
+        double spanS = Math.max(1.0e-6, endS - startS);
 
         double maxH = 0.0;
         double maxV = 0.0;
@@ -1102,7 +1111,8 @@ public final class TrackPathTracer {
                 continue;
             }
             Vec3 rail = ps.railPos();
-            double expectedWireY = rail.y + targetWireHeight;
+            double alphaS = Mth.clamp((ps.s() - startS) / spanS, 0.0, 1.0);
+            double expectedWireY = rail.y + Mth.lerp(alphaS, relHa, relHb);
             double t;
             if (abLenSqr <= 1.0e-9) {
                 t = 0.5;
@@ -1133,7 +1143,6 @@ public final class TrackPathTracer {
             List<SpanPair> spans,
             int wireHeightOffset
     ) {
-        double targetHeight = CatenaryStringerState.WireHeightPreset.fromEncoded(wireHeightOffset).wireHeightBlocks();
         Map<BlockPos, PlannedHolder> byPos = new HashMap<>(holders.size() * 2);
         for (PlannedHolder h : holders) {
             byPos.putIfAbsent(h.pos(), h);
@@ -1146,9 +1155,12 @@ public final class TrackPathTracer {
             if (ha == null || hb == null) {
                 continue;
             }
-            double sLo = Math.min(ha.s(), hb.s());
-            double sHi = Math.max(ha.s(), hb.s());
-            double[] errs = computeSpanChordErrors(samples, sLo, sHi, sp.wireA(), sp.wireB(), targetHeight);
+            boolean swap = ha.s() > hb.s();
+            PlannedHolder loH = swap ? hb : ha;
+            PlannedHolder hiH = swap ? ha : hb;
+            Vec3 wLo = swap ? sp.wireB() : sp.wireA();
+            Vec3 wHi = swap ? sp.wireA() : sp.wireB();
+            double[] errs = computeSpanChordErrors(samples, loH.s(), hiH.s(), wLo, wHi, loH.railPos().y, hiH.railPos().y);
             maxH = Math.max(maxH, errs[0]);
             maxV = Math.max(maxV, errs[1]);
         }
