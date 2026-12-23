@@ -188,18 +188,42 @@ public class TransponderEdgePoint extends TrackEdgePoint {
         Boolean existingSide = getBoundSideFor(pos);
         boolean side = existingSide != null ? existingSide : frontHint;
         SideData data = getSide(side);
+        boolean changed = false;
         if (data == null) {
             ResourceKey<Level> dim = tbe.getLevel() != null ? tbe.getLevel().dimension() : null;
             data = new SideData(pos, dim);
             setSide(side, data);
+            changed = true;
         }
-        data.blockEntityPos = pos;
+        if (!pos.equals(data.blockEntityPos)) {
+            data.blockEntityPos = pos;
+            changed = true;
+        }
         if (tbe.getLevel() != null) {
-            data.blockEntityDimension = tbe.getLevel().dimension();
+            ResourceKey<Level> dim = tbe.getLevel().dimension();
+            if (!dim.equals(data.blockEntityDimension)) {
+                data.blockEntityDimension = dim;
+                changed = true;
+            }
         }
-        data.mode = tbe.getMode();
-        data.paramValue = tbe.getParamValue();
-        data.cachedRedstoneSignal = Math.max(0, Math.min(15, tbe.getLastRedstoneSignal()));
+        TransponderMode nextMode = tbe.getMode();
+        if (data.mode != nextMode) {
+            data.mode = nextMode;
+            changed = true;
+        }
+        double nextParam = tbe.getParamValue();
+        if (Double.compare(data.paramValue, nextParam) != 0) {
+            data.paramValue = nextParam;
+            changed = true;
+        }
+        int nextSignal = Math.max(0, Math.min(15, tbe.getLastRedstoneSignal()));
+        if (data.cachedRedstoneSignal != nextSignal) {
+            data.cachedRedstoneSignal = nextSignal;
+            changed = true;
+        }
+        if (changed && tbe.getLevel() != null && !tbe.getLevel().isClientSide) {
+            Create.RAILWAYS.markTracksDirty();
+        }
     }
 
     /**
@@ -261,6 +285,7 @@ public class TransponderEdgePoint extends TrackEdgePoint {
         }
         setSide(front, data);
         this.legacyBidirectional = false;
+        Create.RAILWAYS.markTracksDirty();
         syncUpdateToClientsIfPresent();
     }
 
@@ -285,6 +310,7 @@ public class TransponderEdgePoint extends TrackEdgePoint {
         if (frontSide == null && backSide == null) {
             removeFromAllGraphs();
         } else {
+            Create.RAILWAYS.markTracksDirty();
             syncUpdateToClientsIfPresent();
         }
     }

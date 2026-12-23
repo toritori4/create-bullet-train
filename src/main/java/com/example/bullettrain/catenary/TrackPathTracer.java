@@ -79,7 +79,8 @@ public final class TrackPathTracer {
         DIFFERENT_GRAPH,
         NO_PATH,
         EXCEEDS_MAX_DISTANCE,
-        TOO_SHORT
+        TOO_SHORT,
+        OBSTRUCTED
     }
 
     public record EdgeSlice(TrackEdge edge, double startS, double endS) {
@@ -305,6 +306,23 @@ public final class TrackPathTracer {
 
         if (holders.size() < 2 || spans.isEmpty()) {
             return DeploymentPlan.failed(dim, Status.TOO_SHORT, "Could not generate valid catenary spans.", search.totalLength, maxDist);
+        }
+
+        // B-18: Refuse plans where any new holder position would overwrite a non-replaceable block (chests, roofs, tracks, bedrock)
+        for (PlannedHolder h : holders) {
+            if (h.reuseExisting()) {
+                continue;
+            }
+            BlockState existing = level.getBlockState(h.pos());
+            if (!(existing.getBlock() instanceof CatenaryHolderBlock) && !(existing.isAir() || existing.canBeReplaced())) {
+                return DeploymentPlan.failed(
+                        dim,
+                        Status.OBSTRUCTED,
+                        "Holder position " + h.pos().toShortString() + " is obstructed by a non-replaceable block.",
+                        search.totalLength,
+                        maxDist
+                );
+            }
         }
 
         // Compute diagnostics over actual snapped spans
@@ -961,10 +979,11 @@ public final class TrackPathTracer {
         int hx = Mth.floor(rail.x);
         int hz = Mth.floor(rail.z);
 
-        // AUTO_TUNNEL ceiling detection: check upward from railY + 4 up to targetWireY + scanBlocks
+        // AUTO_TUNNEL ceiling detection: start at minAllowedLowY + 1 so ceilingY - 1 >= minAllowedLowY
+        // and a low 4-block tunnel ceiling block is never overwritten by a clamped holder (B-18)
         int minAllowedLowY = Mth.ceil(rail.y + 4.0);
         int maxAllowedLowY = Mth.floor(rail.y + Math.max(7.0, heightPreset.wireHeightBlocks()));
-        int scanStartY = Math.max(minAllowedLowY, Mth.floor(rail.y) + 4);
+        int scanStartY = Math.max(minAllowedLowY + 1, Mth.floor(rail.y) + 5);
         int scanEndY = Mth.floor(targetWireY) + Phase3Config.stringerTunnelCeilingScanBlocks();
 
         boolean inTunnel = false;

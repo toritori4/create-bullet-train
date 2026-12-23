@@ -272,6 +272,17 @@ public final class CatenaryDeploymentService {
         // Load chunks along corridor before placing blocks
         ensureChunksLoaded(level, plan.corridorBounds());
 
+        // B-18: Atomically verify every non-reused holder position is air/replaceable before mutating any block
+        for (TrackPathTracer.PlannedHolder h : plan.holders()) {
+            BlockPos pos = h.pos();
+            BlockState prev = level.getBlockState(pos);
+            if (!(prev.getBlock() instanceof CatenaryHolderBlock) && !(prev.isAir() || prev.canBeReplaced())) {
+                return new DeployResult(false, "OBSTRUCTED",
+                        "Holder position " + pos.toShortString() + " is obstructed by a non-replaceable block.",
+                        0, 0, 0, elapsedMs(t0), null);
+            }
+        }
+
         CatenaryHolderBlock holderBlock = CEEBlocks.CATENARY_HOLDER.get();
         List<PlacedBlockRecord> placedHolders = new ArrayList<>();
         List<PlacedBlockRecord> placedSupports = new ArrayList<>();
@@ -284,6 +295,9 @@ public final class CatenaryDeploymentService {
             if (prev.getBlock() instanceof CatenaryHolderBlock) {
                 // Reuse existing holder; ensure node 0 exists
                 sd.registerOrUpdateNodes(pos, List.of(0));
+                continue;
+            }
+            if (!(prev.isAir() || prev.canBeReplaced())) {
                 continue;
             }
             BlockState targetState = holderBlock.defaultBlockState().setValue(CatenaryHolderBlock.STYLE, h.style());

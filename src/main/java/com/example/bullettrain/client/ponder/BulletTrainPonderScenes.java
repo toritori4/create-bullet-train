@@ -94,7 +94,7 @@ public final class BulletTrainPonderScenes {
         Selection pantos = util.select().position(4, 4, 2).add(util.select().position(6, 4, 2));
         Selection catenary = util.select().fromTo(1, 1, 0, 1, 6, 2)
                 .add(util.select().fromTo(7, 1, 0, 7, 6, 2));
-        Selection absorber = util.select().position(7, 1, 0);
+        Selection absorber = util.select().position(6, 1, 0);
 
         scene.world().showSection(trackLine, Direction.DOWN);
         scene.idle(10);
@@ -140,7 +140,7 @@ public final class BulletTrainPonderScenes {
                 .showText(85)
                 .text("Connect a Regenerative Absorber to your substation bus to sink surplus regenerative braking energy and prevent overvoltage trips.")
                 .placeNearTarget()
-                .pointAt(util.vector().topOf(7, 1, 0))
+                .pointAt(util.vector().topOf(6, 1, 0))
                 .attachKeyFrame();
         scene.idle(95);
 
