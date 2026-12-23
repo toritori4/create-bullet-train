@@ -43,7 +43,7 @@ public final class CatenaryStringerPreviewRenderer {
             return;
         }
         SyncCatenaryPreviewPayload preview = ClientCatenaryPreviewCache.current();
-        if (preview == null || !preview.active()) {
+        if (preview == null || !preview.active() || !mc.level.dimension().location().equals(preview.dimension())) {
             return;
         }
 
@@ -105,11 +105,12 @@ public final class CatenaryStringerPreviewRenderer {
     private static void onRenderGui(RenderGuiEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer player = mc.player;
-        if (player == null || mc.screen != null || !isHoldingStringer(player)) {
+        if (player == null || mc.level == null || mc.screen != null || !isHoldingStringer(player)) {
             return;
         }
         SyncCatenaryPreviewPayload preview = ClientCatenaryPreviewCache.current();
-        if (preview == null || !preview.active() || preview.startOnly()) {
+        if (preview == null || !preview.active() || preview.startOnly()
+                || !mc.level.dimension().location().equals(preview.dimension())) {
             return;
         }
 

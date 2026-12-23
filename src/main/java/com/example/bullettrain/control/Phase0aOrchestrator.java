@@ -359,12 +359,16 @@ public final class Phase0aOrchestrator {
                     removed.add(id);
                 }
             }
+            List<TrainConsistSnapshot> removedSnapshots = new ArrayList<>();
             for (UUID id : removed) {
                 cursors.remove(id);
                 preferredTravelDirs.remove(id);
                 previousLeadTrainIds.remove(id);
                 consistDimensions.remove(id);
-                lastConsists.remove(id);
+                TrainConsistSnapshot removedSnap = lastConsists.remove(id);
+                if (removedSnap != null) {
+                    removedSnapshots.add(removedSnap);
+                }
                 lastPreloadSnapshots.remove(id);
                 lastDecisions.remove(id);
                 lastStep15.remove(id);
@@ -376,6 +380,8 @@ public final class Phase0aOrchestrator {
                 lastAtoCommands.remove(id);
                 lastBlendedBrakes.remove(id);
                 lastAeroSnapshots.remove(id);
+                lastManualCommands.remove(id);
+                lastRollingStockProfiles.remove(id);
                 benchLoadTargetsBps.remove(id);
                 regenInjectTargetsW.remove(id);
                 serviceBrakeDemands.remove(id);
@@ -383,6 +389,13 @@ public final class Phase0aOrchestrator {
                 lastValidSignedVoltageV.remove(id);
                 lastTotalMass.remove(id);
                 launchHintSpeedsBps.remove(id);
+                if (id.equals(selectedCommandConsistId)) {
+                    selectedCommandConsistId = null;
+                }
+                manualDriveController.removeConsist(id);
+                RollingStockProfileManager.clearConsistProfile(id);
+                TrainConsistSnapshot.setVirtualEquipmentOverride(id, null);
+                tiltingController.setBogeyOverride(id, null);
                 preloader.removeTrain(level, id);
                 envelopeController.removeTrain(id);
                 computerMonitor.removeTrain(id);
@@ -392,6 +405,27 @@ public final class Phase0aOrchestrator {
                 aerodynamicsModel.removeTrain(id);
                 physicsBridge.removeTrain(id);
                 ceeBridge.removeTrain(id);
+            }
+            if (!removedSnapshots.isEmpty()) {
+                Set<UUID> liveSubLevelIds = new HashSet<>();
+                for (TrainConsistSnapshot liveSnap : lastConsists.values()) {
+                    for (TrainConsistSnapshot.CarSnapshot car : liveSnap.canonicalCars()) {
+                        if (car.subLevelId() != null) {
+                            liveSubLevelIds.add(car.subLevelId());
+                        }
+                    }
+                }
+                for (TrainConsistSnapshot removedSnap : removedSnapshots) {
+                    for (TrainConsistSnapshot.CarSnapshot car : removedSnap.canonicalCars()) {
+                        UUID subId = car.subLevelId();
+                        if (subId != null && !liveSubLevelIds.contains(subId)) {
+                            TrainConsistSnapshot.invalidateCarEquipmentCache(subId);
+                            tiltingController.removeCar(subId);
+                            physicalRollController.removeCar(subId);
+                            lastSentCarVisuals.remove(subId);
+                        }
+                    }
+                }
             }
         }
     }
@@ -2310,10 +2344,16 @@ public final class Phase0aOrchestrator {
             boolean wireYChanged = prev == null
                     || (Float.isNaN(prev.pantoWireWorldY()) != Float.isNaN(next.pantoWireWorldY()))
                     || (!Float.isNaN(next.pantoWireWorldY()) && Math.abs(prev.pantoWireWorldY() - next.pantoWireWorldY()) > 0.02f);
+            boolean rollHeadingChanged = prev != null
+                    && (Math.abs(next.cantRad() + next.tiltRad()) > 1.0e-4f
+                            || Math.abs(prev.cantRad() + prev.tiltRad()) > 1.0e-4f)
+                    && (Math.abs(prev.worldFwdX() - next.worldFwdX()) > 5.0e-3f
+                            || Math.abs(prev.worldFwdZ() - next.worldFwdZ()) > 5.0e-3f);
             boolean changed = prev == null
                     || Math.abs(prev.cantRad() - next.cantRad()) > 5.0e-4f
                     || Math.abs(prev.tiltRad() - next.tiltRad()) > 5.0e-4f
                     || Math.abs(prev.innerRailLift() - next.innerRailLift()) > 5.0e-4f
+                    || rollHeadingChanged
                     || Math.abs(prev.speedBps() - next.speedBps()) > 0.25f
                     || Math.abs(prev.tractionRatio() - next.tractionRatio()) > 0.02f
                     || Math.abs(prev.regenRatio() - next.regenRatio()) > 0.02f

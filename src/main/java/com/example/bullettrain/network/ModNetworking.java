@@ -23,7 +23,7 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
  * selection / preview synchronization.
  */
 public final class ModNetworking {
-    private static final String PROTOCOL_VERSION = "4";
+    private static final String PROTOCOL_VERSION = "5";
 
     @Nullable
     private static volatile Consumer<ServerPlayer> togglePantographHandler;
@@ -100,7 +100,16 @@ public final class ModNetworking {
             if (!(context.player() instanceof ServerPlayer player)) {
                 return;
             }
+            if (player.isSpectator() || !player.mayBuild()) {
+                return;
+            }
             if (!(player.level() instanceof ServerLevel serverLevel)) {
+                return;
+            }
+            if (payload.edgeKey() == null || !payload.edgeKey().dimension().equals(serverLevel.dimension().location())) {
+                return;
+            }
+            if (!Double.isFinite(payload.midCantRad()) || !Double.isFinite(payload.transitionLength())) {
                 return;
             }
             // Validate reasonable reach from anchor position (curved track spans can be up to ~64 blocks from anchor)
@@ -108,7 +117,7 @@ public final class ModNetworking {
                 return;
             }
             HighSpeedTrackSavedData data = HighSpeedTrackSavedData.get(serverLevel);
-            data.applyGuiUpdate(serverLevel, payload);
+            data.applyGuiUpdate(serverLevel, player, payload);
         });
     }
 
@@ -117,7 +126,16 @@ public final class ModNetworking {
             if (!(context.player() instanceof ServerPlayer player)) {
                 return;
             }
+            if (player.isSpectator()) {
+                return;
+            }
             if (!(player.level() instanceof ServerLevel serverLevel)) {
+                return;
+            }
+            boolean mutating = payload.action() == CatenaryStringerActionPayload.Action.SELECT_BEZIER_POINT
+                    || payload.action() == CatenaryStringerActionPayload.Action.CONFIRM_DEPLOY
+                    || payload.action() == CatenaryStringerActionPayload.Action.UNDO_LAST;
+            if (mutating && !player.mayBuild()) {
                 return;
             }
             ItemStack stack = CatenaryStringerManager.findHeldStringer(player);
@@ -126,8 +144,18 @@ public final class ModNetworking {
             }
             switch (payload.action()) {
                 case SELECT_BEZIER_POINT -> {
+                    if (!Double.isFinite(payload.hitX()) || !Double.isFinite(payload.hitY()) || !Double.isFinite(payload.hitZ())) {
+                        return;
+                    }
+                    if (payload.curveSegment() < 0 || payload.curveSegment() > 4096) {
+                        return;
+                    }
                     // Reach validation (Bezier curves can extend up to ~96 blocks from anchor BE)
                     if (player.position().distanceToSqr(payload.hitX(), payload.hitY(), payload.hitZ()) > 16.0 * 16.0) {
+                        return;
+                    }
+                    if (player.blockPosition().distSqr(payload.anchorPos()) > 128.0 * 128.0
+                            || player.blockPosition().distSqr(payload.curveTarget()) > 128.0 * 128.0) {
                         return;
                     }
                     CatenaryStringerState.AnchorSelection anchor = CatenaryStringerState.AnchorSelection.bezierPoint(
@@ -156,6 +184,9 @@ public final class ModNetworking {
     private static void handleTogglePantograph(TogglePantographPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
             if (!(context.player() instanceof ServerPlayer player)) {
+                return;
+            }
+            if (player.isSpectator()) {
                 return;
             }
             Consumer<ServerPlayer> handler = togglePantographHandler;

@@ -17,6 +17,7 @@ import javax.annotation.Nullable;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
@@ -52,10 +53,18 @@ public final class CatenaryStringerManager {
             ItemStack stack,
             CatenaryStringerState.AnchorSelection anchor
     ) {
+        if (player.isSpectator() || !player.mayBuild()) {
+            return;
+        }
         CatenaryStringerState state = CatenaryStringerItem.getState(stack);
 
-        // If a valid preview pair is ALREADY active, a 3rd right-click confirms deployment!
-        if (state.hasPreviewPair() && PENDING_PLANS.containsKey(player.getUUID())) {
+        // If a valid preview pair is ALREADY active in this dimension, a 3rd right-click confirms deployment!
+        TrackPathTracer.DeploymentPlan pending = PENDING_PLANS.get(player.getUUID());
+        if (pending != null && !level.dimension().equals(pending.dimension())) {
+            PENDING_PLANS.remove(player.getUUID());
+            pending = null;
+        }
+        if (state.hasPreviewPair() && pending != null) {
             handleConfirmDeploy(player, level, stack);
             return;
         }
@@ -64,7 +73,7 @@ public final class CatenaryStringerManager {
             CatenaryStringerState next = state.withStart(anchor);
             CatenaryStringerItem.setState(stack, next);
             PENDING_PLANS.remove(player.getUUID());
-            sendEmptyPreview(player, true, anchor.anchorPos());
+            sendEmptyPreview(player, level.dimension().location(), true, anchor.anchorPos());
             player.displayClientMessage(
                     Component.translatable("message.bullet_train.stringer.start_selected",
                             anchor.anchorPos().toShortString()).withStyle(ChatFormatting.AQUA),
@@ -76,17 +85,19 @@ public final class CatenaryStringerManager {
         // Second click -> trace path & sync preview
         CatenaryStringerState next = state.withEnd(anchor);
         CatenaryStringerItem.setState(stack, next);
-        recomputeAndSyncPreview(player, level, next);
+        recomputeAndSyncPreview(player, level, stack, next);
     }
 
     public static void recomputeAndSyncPreview(
             ServerPlayer player,
             ServerLevel level,
+            ItemStack stack,
             CatenaryStringerState state
     ) {
+        ResourceLocation dimLoc = level.dimension().location();
         if (!state.hasPreviewPair()) {
             PENDING_PLANS.remove(player.getUUID());
-            sendEmptyPreview(player, state.startAnchor().isPresent(),
+            sendEmptyPreview(player, dimLoc, state.startAnchor().isPresent(),
                     state.startAnchor().map(CatenaryStringerState.AnchorSelection::anchorPos).orElse(BlockPos.ZERO));
             return;
         }
@@ -106,7 +117,14 @@ public final class CatenaryStringerManager {
 
         if (!plan.isValid()) {
             PENDING_PLANS.remove(player.getUUID());
-            ModNetworking.sendToPlayer(player, SyncCatenaryPreviewPayload.invalid(plan.status().name(), plan.message()));
+            if (!stack.isEmpty()) {
+                CatenaryStringerState reverted = state.startAnchor()
+                        .filter(a -> a.dimension().equals(dimLoc))
+                        .map(state::withStart)
+                        .orElseGet(state::clearSelection);
+                CatenaryStringerItem.setState(stack, reverted);
+            }
+            ModNetworking.sendToPlayer(player, SyncCatenaryPreviewPayload.invalid(dimLoc, plan.status().name(), plan.message()));
             player.displayClientMessage(
                     Component.translatable("message.bullet_train.stringer.error", plan.message()).withStyle(ChatFormatting.RED),
                     true
@@ -137,8 +155,15 @@ public final class CatenaryStringerManager {
     }
 
     public static void handleConfirmDeploy(ServerPlayer player, ServerLevel level, ItemStack stack) {
+        if (player.isSpectator() || !player.mayBuild()) {
+            return;
+        }
         CatenaryStringerState state = CatenaryStringerItem.getState(stack);
         TrackPathTracer.DeploymentPlan plan = PENDING_PLANS.get(player.getUUID());
+        if (plan != null && !level.dimension().equals(plan.dimension())) {
+            PENDING_PLANS.remove(player.getUUID());
+            plan = null;
+        }
         if (plan == null && state.hasPreviewPair()) {
             Block mastBlock = CatenaryDeploymentService.resolveMastBlock(player);
             Block armBlock = CatenaryDeploymentService.resolveArmBlock();
@@ -153,7 +178,7 @@ public final class CatenaryStringerManager {
                     armBlock
             );
         }
-        if (plan == null || !plan.isValid()) {
+        if (plan == null || !plan.isValid() || !level.dimension().equals(plan.dimension())) {
             player.displayClientMessage(
                     Component.translatable("message.bullet_train.stringer.no_preview").withStyle(ChatFormatting.YELLOW),
                     true
@@ -177,7 +202,7 @@ public final class CatenaryStringerManager {
         }
         PENDING_PLANS.remove(player.getUUID());
         CatenaryStringerItem.setState(stack, state.clearSelection());
-        sendEmptyPreview(player, false, BlockPos.ZERO);
+        sendEmptyPreview(player, level.dimension().location(), false, BlockPos.ZERO);
         player.displayClientMessage(
                 Component.translatable("message.bullet_train.stringer.deployed",
                         res.holdersPlaced(), res.spansConnected(), res.supportBlocksPlaced()).withStyle(ChatFormatting.GREEN),
@@ -189,7 +214,7 @@ public final class CatenaryStringerManager {
         CatenaryStringerState state = CatenaryStringerItem.getState(stack);
         CatenaryStringerItem.setState(stack, state.clearSelection());
         PENDING_PLANS.remove(player.getUUID());
-        sendEmptyPreview(player, false, BlockPos.ZERO);
+        sendEmptyPreview(player, player.level().dimension().location(), false, BlockPos.ZERO);
         player.displayClientMessage(
                 Component.translatable("message.bullet_train.stringer.cancelled").withStyle(ChatFormatting.YELLOW),
                 true
@@ -203,6 +228,9 @@ public final class CatenaryStringerManager {
             CatenaryStringerState.SupportMode sup,
             int heightOffset
     ) {
+        if (player.isSpectator()) {
+            return;
+        }
         ItemStack stack = findHeldStringer(player);
         if (stack.isEmpty()) {
             return;
@@ -211,7 +239,7 @@ public final class CatenaryStringerManager {
         CatenaryStringerState next = prev.withSettings(conn, sup, heightOffset);
         CatenaryStringerItem.setState(stack, next);
         if (next.hasPreviewPair()) {
-            recomputeAndSyncPreview(player, level, next);
+            recomputeAndSyncPreview(player, level, stack, next);
         }
         CatenaryStringerState.WireHeightPreset preset = next.heightPreset();
         player.displayClientMessage(
@@ -225,6 +253,10 @@ public final class CatenaryStringerManager {
     }
 
     public static CatenaryDeploymentService.UndoResult handleUndo(ServerPlayer player, ServerLevel level) {
+        if (player.isSpectator() || !player.mayBuild()) {
+            return new CatenaryDeploymentService.UndoResult(false, "NO_PERMISSION", "You do not have permission to modify blocks here.",
+                    0, 0, 0, 0, 0, 0, 0, 0);
+        }
         CatenaryDeploymentService.UndoTransaction tx = LAST_TRANSACTIONS.get(player.getUUID());
         if (tx == null) {
             player.displayClientMessage(
@@ -265,6 +297,14 @@ public final class CatenaryStringerManager {
         return LAST_TRANSACTIONS.get(ownerKey);
     }
 
+    public static void onPlayerChangedDimension(ServerPlayer player) {
+        if (player == null) {
+            return;
+        }
+        PENDING_PLANS.remove(player.getUUID());
+        sendEmptyPreview(player, player.level().dimension().location(), false, BlockPos.ZERO);
+    }
+
     public static void clearPlayer(UUID playerId) {
         PENDING_PLANS.remove(playerId);
         LAST_TRANSACTIONS.remove(playerId);
@@ -287,8 +327,8 @@ public final class CatenaryStringerManager {
         return ItemStack.EMPTY;
     }
 
-    private static void sendEmptyPreview(ServerPlayer player, boolean hasStartOnly, BlockPos startPos) {
-        ModNetworking.sendToPlayer(player, SyncCatenaryPreviewPayload.cleared(hasStartOnly, startPos));
+    private static void sendEmptyPreview(ServerPlayer player, ResourceLocation dimension, boolean hasStartOnly, BlockPos startPos) {
+        ModNetworking.sendToPlayer(player, SyncCatenaryPreviewPayload.cleared(dimension, hasStartOnly, startPos));
     }
 
     private static SyncCatenaryPreviewPayload buildPreviewPayload(
@@ -317,6 +357,7 @@ public final class CatenaryStringerManager {
         }
 
         return new SyncCatenaryPreviewPayload(
+                plan.dimension().location(),
                 true,
                 true,
                 false,

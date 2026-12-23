@@ -17,6 +17,7 @@ import net.minecraft.world.phys.Vec3;
  * and material-cost HUD display (zero BlockState mutations).
  */
 public record SyncCatenaryPreviewPayload(
+        ResourceLocation dimension,
         boolean active,
         boolean valid,
         boolean startOnly,
@@ -64,6 +65,7 @@ public record SyncCatenaryPreviewPayload(
     public static final StreamCodec<ByteBuf, SyncCatenaryPreviewPayload> STREAM_CODEC = new StreamCodec<>() {
         @Override
         public SyncCatenaryPreviewPayload decode(ByteBuf buf) {
+            ResourceLocation dim = ResourceLocation.STREAM_CODEC.decode(buf);
             boolean active = buf.readBoolean();
             boolean valid = buf.readBoolean();
             boolean startOnly = buf.readBoolean();
@@ -88,7 +90,7 @@ public record SyncCatenaryPreviewPayload(
             int reqS = ByteBufCodecs.VAR_INT.decode(buf);
             int avS = ByteBufCodecs.VAR_INT.decode(buf);
             return new SyncCatenaryPreviewPayload(
-                    active, valid, startOnly, startPos, msg, len,
+                    dim, active, valid, startOnly, startPos, msg, len,
                     newHolders, reusedHolders, spans, airGap, supports,
                     reqH, avH, reqW, avW, reqS, avS
             );
@@ -96,6 +98,7 @@ public record SyncCatenaryPreviewPayload(
 
         @Override
         public void encode(ByteBuf buf, SyncCatenaryPreviewPayload v) {
+            ResourceLocation.STREAM_CODEC.encode(buf, v.dimension() != null ? v.dimension() : ResourceLocation.withDefaultNamespace("overworld"));
             buf.writeBoolean(v.active());
             buf.writeBoolean(v.valid());
             buf.writeBoolean(v.startOnly());
@@ -136,17 +139,17 @@ public record SyncCatenaryPreviewPayload(
         }
     };
 
-    public static SyncCatenaryPreviewPayload cleared(boolean hasStartOnly, BlockPos startPos) {
+    public static SyncCatenaryPreviewPayload cleared(ResourceLocation dimension, boolean hasStartOnly, BlockPos startPos) {
         return new SyncCatenaryPreviewPayload(
-                hasStartOnly, false, hasStartOnly, startPos != null ? startPos : BlockPos.ZERO,
+                dimension, hasStartOnly, false, hasStartOnly, startPos != null ? startPos : BlockPos.ZERO,
                 "", 0.0, List.of(), List.of(), List.of(), Optional.empty(), List.of(),
                 0, 0, 0, 0, 0, 0
         );
     }
 
-    public static SyncCatenaryPreviewPayload invalid(String code, String message) {
+    public static SyncCatenaryPreviewPayload invalid(ResourceLocation dimension, String code, String message) {
         return new SyncCatenaryPreviewPayload(
-                true, false, false, BlockPos.ZERO,
+                dimension, true, false, false, BlockPos.ZERO,
                 code + ": " + message, 0.0, List.of(), List.of(), List.of(), Optional.empty(), List.of(),
                 0, 0, 0, 0, 0, 0
         );

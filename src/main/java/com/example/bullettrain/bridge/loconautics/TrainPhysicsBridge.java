@@ -1147,7 +1147,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 trainToConsist.remove(memberId, trainId);
             }
         }
-        trainToConsist.remove(trainId);
+        trainToConsist.remove(trainId, trainId);
     }
 
     public void clearAll() {
@@ -1314,14 +1314,13 @@ public final class TrainPhysicsBridge implements CartStateStore {
     }
 
     private UUID resolveConsistIdForPhysics(ServerLevel level, SableTrain train) {
-        UUID mapped = trainToConsist.get(train.id());
-        if (mapped != null) {
-            return mapped;
-        }
         SableTrain.Car car = train.car();
         if (car != null && car.subLevelId() != null) {
             List<UUID> chain = TrainConsist.orderedChainThisTick(level, car.subLevelId());
-            if (chain != null && chain.size() > 1) {
+            if (chain != null && !chain.isEmpty()) {
+                if (chain.size() == 1) {
+                    return train.id();
+                }
                 UUID minId = train.id();
                 for (UUID subId : chain) {
                     SableTrain member = SableTrainRegistry.bySubLevel(subId);
@@ -1331,6 +1330,10 @@ public final class TrainPhysicsBridge implements CartStateStore {
                 }
                 return minId;
             }
+        }
+        UUID mapped = trainToConsist.get(train.id());
+        if (mapped != null) {
+            return mapped;
         }
         return train.id();
     }

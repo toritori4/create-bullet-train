@@ -174,6 +174,13 @@ public final class ClientVisualRollTracker {
         return ACTIVE.get(subLevelId);
     }
 
+    public static void remove(UUID subLevelId) {
+        if (subLevelId != null) {
+            ACTIVE.remove(subLevelId);
+            PIVOT_CACHE.remove(subLevelId);
+        }
+    }
+
     public static void clear() {
         ACTIVE.clear();
         PIVOT_CACHE.clear();

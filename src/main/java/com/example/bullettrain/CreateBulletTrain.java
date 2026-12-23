@@ -114,6 +114,11 @@ public class CreateBulletTrain {
         NeoForge.EVENT_BUS.addListener(RollingStockProfileManager::onAddReloadListeners);
         NeoForge.EVENT_BUS.addListener(RollingStockProfileManager::onDatapackSync);
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent e) -> CatenaryStringerManager.clearPlayer(e.getEntity().getUUID()));
+        NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerChangedDimensionEvent e) -> {
+            if (e.getEntity() instanceof net.minecraft.server.level.ServerPlayer sp) {
+                CatenaryStringerManager.onPlayerChangedDimension(sp);
+            }
+        });
 
         LOGGER.info("[Phase3C] Initialized Create : Bullet Train ({})", MODID);
     }

@@ -129,11 +129,29 @@ public final class HighSpeedTrackSavedData extends SavedData {
      * Applies a GUI edit packet from {@code CantConfigScreen} on the server main thread, runs 1-hop boundary
      * recalculation, and broadcasts incremental updates to clients.
      */
-    public int applyGuiUpdate(ServerLevel level, UpdateTrackCantPayload payload) {
+    public int applyGuiUpdate(ServerLevel level, ServerPlayer player, UpdateTrackCantPayload payload) {
+        if (payload == null || payload.edgeKey() == null) {
+            return 0;
+        }
+        if (!payload.edgeKey().dimension().equals(level.dimension().location())) {
+            return 0;
+        }
+        if (!Double.isFinite(payload.midCantRad()) || !Double.isFinite(payload.transitionLength())) {
+            return 0;
+        }
         TrackGraphEdgeMatch match = findEdgeInGraphs(payload.edgeKey());
         if (match == null) {
             CreateBulletTrain.LOGGER.debug("[Phase1B] UpdateTrackCantPayload ignored: edge {} not found in TrackGraph", payload.edgeKey().shortLabel());
             return 0;
+        }
+        if (player != null) {
+            double maxReachSq = 96.0 * 96.0;
+            var pPos = player.position();
+            var n1 = match.edge.node1.getLocation().getLocation();
+            var n2 = match.edge.node2.getLocation().getLocation();
+            if (n1.distanceToSqr(pPos) > maxReachSq && n2.distanceToSqr(pPos) > maxReachSq) {
+                return 0;
+            }
         }
         return setEdgeCant(
                 level,
@@ -164,6 +182,9 @@ public final class HighSpeedTrackSavedData extends SavedData {
             boolean applyContinuousCurve,
             boolean autoEquilibrium
     ) {
+        if (!Double.isFinite(requestedMidCantRad) || !Double.isFinite(requestedTransitionLength)) {
+            return 0;
+        }
         double maxCant = Phase1Config.cantMaxRad();
         double clampedLt = Mth.clamp(requestedTransitionLength, 2.0, 128.0);
         double clampedMid = Mth.clamp(requestedMidCantRad, -maxCant, maxCant);

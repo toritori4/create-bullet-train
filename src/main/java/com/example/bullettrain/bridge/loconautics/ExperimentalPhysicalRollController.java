@@ -104,6 +104,15 @@ public final class ExperimentalPhysicalRollController {
         }
     }
 
+    public void removeCar(UUID subLevelId) {
+        if (subLevelId != null) {
+            publishedTargets.remove(subLevelId);
+            touchedSubLevels.remove(subLevelId);
+            prevActualRollDeg.remove(subLevelId);
+            latestObservations.remove(subLevelId);
+        }
+    }
+
     public RollObservation getObservation(UUID subLevelId) {
         return subLevelId != null ? latestObservations.getOrDefault(subLevelId, RollObservation.INACTIVE) : RollObservation.INACTIVE;
     }

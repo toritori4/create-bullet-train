@@ -240,9 +240,17 @@ public final class CatenaryDeploymentService {
             boolean forceCreativeMode
     ) {
         long t0 = System.nanoTime();
+        if (player != null && (player.isSpectator() || !player.mayBuild())) {
+            return new DeployResult(false, "NO_PERMISSION",
+                    "You do not have permission to modify blocks here.", 0, 0, 0, 0.0, null);
+        }
         if (plan == null || !plan.isValid()) {
             return new DeployResult(false, "INVALID_PLAN",
                     plan == null ? "No deployment plan." : plan.message(), 0, 0, 0, 0.0, null);
+        }
+        if (plan.dimension() != null && !level.dimension().equals(plan.dimension())) {
+            return new DeployResult(false, "WRONG_DIMENSION",
+                    "Switch to the planned dimension before deploying catenary.", 0, 0, 0, 0.0, null);
         }
 
         // Guardrail #1: NEVER mutate blocks on a corridor occupied by an active moving train
@@ -385,6 +393,10 @@ public final class CatenaryDeploymentService {
             UndoTransaction tx,
             @Nullable CeeCircuitBridge ceeBridge
     ) {
+        if (player != null && (player.isSpectator() || !player.mayBuild())) {
+            return new UndoResult(false, "NO_PERMISSION", "You do not have permission to modify blocks here.",
+                    0, 0, 0, 0, 0, 0, 0, 0);
+        }
         if (tx == null) {
             return new UndoResult(false, "NO_TRANSACTION", "No recent catenary deployment to undo.",
                     0, 0, 0, 0, 0, 0, 0, 0);

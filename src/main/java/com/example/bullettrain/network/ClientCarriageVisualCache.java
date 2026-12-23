@@ -48,6 +48,8 @@ public final class ClientCarriageVisualCache {
         public float prevPantoWireWorldY = Float.NaN;
         public float pantoWireWorldY = Float.NaN;
         public long lastUpdateTick;
+        public long lastAppliedClientTick = -1L;
+        public int missingSubLevelTicks;
         public boolean initialized;
 
         public float interpolatedCantRad(float partialTick) {
@@ -86,6 +88,7 @@ public final class ClientCarriageVisualCache {
     }
 
     private static final Map<UUID, CarriageVisualState> BY_SUBLEVEL = new ConcurrentHashMap<>();
+    private static long clientTickCounter = 0L;
 
     private ClientCarriageVisualCache() {
     }
@@ -122,7 +125,6 @@ public final class ClientCarriageVisualCache {
         state.hvEnergized = payload.hvEnergized();
         state.huntingActive = payload.huntingActive();
         state.huntingAmplitudeRad = payload.huntingActive() ? Math.min(0.035f, Math.max(0.008f, (payload.speedBps() - 55.0f) * 0.004f)) : 0.0f;
-        state.huntingPhaseRad += payload.huntingActive() ? 1.4f : 0.0f;
         state.vvvfNotch = payload.vvvfNotch();
         state.tractionRatio = payload.tractionRatio();
         state.regenRatio = payload.regenRatio();
@@ -139,6 +141,31 @@ public final class ClientCarriageVisualCache {
         state.pantoExtension = Mth.clamp(payload.pantoExtension(), 0.0f, 1.0f);
         state.pantoWireWorldY = payload.pantoWireWorldY();
         state.lastUpdateTick = payload.serverTick();
+        state.lastAppliedClientTick = clientTickCounter;
+        state.missingSubLevelTicks = 0;
+    }
+
+    /**
+     * Advances client-tick interpolation baselines ({@code prev = curr} on silent ticks) and 20 Hz
+     * hunting phase so sparse differential packets never produce 20 Hz sawtooth jitter (B-17).
+     */
+    public static void tickClient() {
+        clientTickCounter++;
+        for (CarriageVisualState state : BY_SUBLEVEL.values()) {
+            if (!state.initialized) {
+                continue;
+            }
+            if (state.lastAppliedClientTick < clientTickCounter - 1L) {
+                state.prevCantRad = state.cantRad;
+                state.prevTiltRad = state.tiltRad;
+                state.prevInnerRailLift = state.innerRailLift;
+                state.prevPantoExtension = state.pantoExtension;
+                state.prevPantoWireWorldY = state.pantoWireWorldY;
+            }
+            if (state.huntingActive) {
+                state.huntingPhaseRad = (state.huntingPhaseRad + 1.4f) % (Mth.TWO_PI * 16.0f);
+            }
+        }
     }
 
     public static Map<UUID, CarriageVisualState> allEntries() {
@@ -156,5 +183,6 @@ public final class ClientCarriageVisualCache {
 
     public static void clear() {
         BY_SUBLEVEL.clear();
+        clientTickCounter = 0L;
     }
 }

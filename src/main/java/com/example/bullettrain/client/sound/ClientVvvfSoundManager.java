@@ -22,6 +22,7 @@ import net.minecraft.client.sounds.SoundManager;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import org.joml.Vector3d;
 
 /**
@@ -182,6 +183,7 @@ public final class ClientVvvfSoundManager {
             return;
         }
         NeoForge.EVENT_BUS.addListener(ClientVvvfSoundManager::onClientTickPost);
+        NeoForge.EVENT_BUS.addListener(ClientVvvfSoundManager::onLevelUnload);
         NeoForge.EVENT_BUS.addListener(ClientVvvfSoundManager::onClientLogout);
         registered = true;
     }
@@ -307,6 +309,13 @@ public final class ClientVvvfSoundManager {
     private static void onClientLogout(ClientPlayerNetworkEvent.LoggingOut event) {
         stopAllRigs(Minecraft.getInstance().getSoundManager());
         closeRecorder();
+    }
+
+    private static void onLevelUnload(LevelEvent.Unload event) {
+        if (event.getLevel().isClientSide()) {
+            stopAllRigs(Minecraft.getInstance().getSoundManager());
+            closeRecorder();
+        }
     }
 
     private static void stopAllRigs(SoundManager sm) {

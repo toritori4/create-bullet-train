@@ -17,8 +17,14 @@ import com.simibubi.create.content.trains.track.BezierConnection;
 import com.simibubi.create.content.trains.track.TrackBlockEntity;
 import com.simibubi.create.content.trains.track.TrackBlockOutline;
 import dev.engine_room.flywheel.lib.visualization.VisualizationHelper;
+import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
+import dev.ryanhcode.sable.sublevel.ClientSubLevel;
+import dev.ryanhcode.sable.sublevel.SubLevel;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import javax.annotation.Nullable;
 import net.createmod.catnip.gui.ScreenOpener;
 import net.minecraft.client.Minecraft;
@@ -27,8 +33,10 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.level.LevelEvent;
 
 /**
  * Client-side interaction &amp; Flywheel re-bake coordinator for {@code HighSpeedTrackBlock}
@@ -43,6 +51,8 @@ import net.neoforged.neoforge.common.NeoForge;
  */
 public final class ClientTrackInteractionHandler {
     private static boolean registered;
+    @Nullable
+    private static Level lastClientLevel;
 
     private ClientTrackInteractionHandler() {
     }
@@ -53,6 +63,8 @@ public final class ClientTrackInteractionHandler {
         }
         NeoForge.EVENT_BUS.addListener(ClientTrackInteractionHandler::onInteractionInput);
         NeoForge.EVENT_BUS.addListener(ClientTrackInteractionHandler::onMouseScroll);
+        NeoForge.EVENT_BUS.addListener(ClientTrackInteractionHandler::onClientTickPre);
+        NeoForge.EVENT_BUS.addListener(ClientTrackInteractionHandler::onLevelUnload);
         NeoForge.EVENT_BUS.addListener(ClientTrackInteractionHandler::onClientLogout);
         ClientTrackCantCache.setUpdateListener(ClientTrackInteractionHandler::onTrackCantSynced);
         registered = true;
@@ -196,10 +208,62 @@ public final class ClientTrackInteractionHandler {
         }
     }
 
+    private static void onClientTickPre(ClientTickEvent.Pre event) {
+        Minecraft mc = Minecraft.getInstance();
+        Level level = mc.level;
+        if (level != lastClientLevel) {
+            ClientCarriageVisualCache.clear();
+            ClientVisualRollTracker.clear();
+            ClientCatenaryPreviewCache.clear();
+            lastClientLevel = level;
+        }
+        if (level == null || mc.isPaused()) {
+            return;
+        }
+        ClientCarriageVisualCache.tickClient();
+
+        SubLevelContainer container = SubLevelContainer.getContainer(level);
+        if (container != null && !ClientCarriageVisualCache.allEntries().isEmpty()) {
+            List<UUID> stale = null;
+            for (Map.Entry<UUID, ClientCarriageVisualCache.CarriageVisualState> entry : ClientCarriageVisualCache.allEntries().entrySet()) {
+                UUID subId = entry.getKey();
+                ClientCarriageVisualCache.CarriageVisualState st = entry.getValue();
+                SubLevel sub = container.getSubLevel(subId);
+                if (sub instanceof ClientSubLevel csl && !csl.isRemoved()) {
+                    st.missingSubLevelTicks = 0;
+                } else {
+                    st.missingSubLevelTicks++;
+                    if (st.missingSubLevelTicks >= 40) {
+                        if (stale == null) {
+                            stale = new ArrayList<>();
+                        }
+                        stale.add(subId);
+                    }
+                }
+            }
+            if (stale != null) {
+                for (UUID subId : stale) {
+                    ClientCarriageVisualCache.remove(subId);
+                    ClientVisualRollTracker.remove(subId);
+                }
+            }
+        }
+    }
+
+    private static void onLevelUnload(LevelEvent.Unload event) {
+        if (event.getLevel().isClientSide()) {
+            ClientCarriageVisualCache.clear();
+            ClientVisualRollTracker.clear();
+            ClientCatenaryPreviewCache.clear();
+            lastClientLevel = null;
+        }
+    }
+
     private static void onClientLogout(ClientPlayerNetworkEvent.LoggingOut event) {
         ClientTrackCantCache.clear();
         ClientCarriageVisualCache.clear();
         ClientVisualRollTracker.clear();
         ClientCatenaryPreviewCache.clear();
+        lastClientLevel = null;
     }
 }

@@ -32,6 +32,7 @@ import javax.annotation.Nullable;
 import net.createmod.catnip.data.Pair;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
@@ -112,6 +113,7 @@ public final class TrackPathTracer {
     }
 
     public record DeploymentPlan(
+            ResourceKey<Level> dimension,
             Status status,
             String message,
             double totalLengthBlocks,
@@ -165,8 +167,9 @@ public final class TrackPathTracer {
             return c;
         }
 
-        public static DeploymentPlan failed(Status status, String message, double length, int maxAllowed) {
+        public static DeploymentPlan failed(ResourceKey<Level> dimension, Status status, String message, double length, int maxAllowed) {
             return new DeploymentPlan(
+                    dimension,
                     status,
                     message,
                     length,
@@ -202,37 +205,38 @@ public final class TrackPathTracer {
             Block mastBlock,
             Block armBlock
     ) {
+        ResourceKey<Level> dim = level.dimension();
         int maxDist = Phase3Config.stringerMaxDeployDistanceBlocks();
-        if (!startAnchor.dimension().equals(level.dimension().location())
-                || !endAnchor.dimension().equals(level.dimension().location())
+        if (!startAnchor.dimension().equals(dim.location())
+                || !endAnchor.dimension().equals(dim.location())
                 || !startAnchor.dimension().equals(endAnchor.dimension())) {
-            return DeploymentPlan.failed(Status.DIFFERENT_DIMENSION, "Anchors must be in the current dimension.", 0.0, maxDist);
+            return DeploymentPlan.failed(dim, Status.DIFFERENT_DIMENSION, "Anchors must be in the current dimension.", 0.0, maxDist);
         }
 
         TrackGraphLocation startLoc = resolveAnchorLocation(level, startAnchor);
         if (startLoc == null || startLoc.graph == null) {
-            return DeploymentPlan.failed(Status.INVALID_START, "Start anchor is not on a valid TrackGraph.", 0.0, maxDist);
+            return DeploymentPlan.failed(dim, Status.INVALID_START, "Start anchor is not on a valid TrackGraph.", 0.0, maxDist);
         }
         TrackGraphLocation endLoc = resolveAnchorLocation(level, endAnchor);
         if (endLoc == null || endLoc.graph == null) {
-            return DeploymentPlan.failed(Status.INVALID_END, "End anchor is not on a valid TrackGraph.", 0.0, maxDist);
+            return DeploymentPlan.failed(dim, Status.INVALID_END, "End anchor is not on a valid TrackGraph.", 0.0, maxDist);
         }
         if (startLoc.graph != endLoc.graph && !Objects.equals(startLoc.graph.id, endLoc.graph.id)) {
-            return DeploymentPlan.failed(Status.DIFFERENT_GRAPH, "Start and end anchors belong to different TrackGraphs.", 0.0, maxDist);
+            return DeploymentPlan.failed(dim, Status.DIFFERENT_GRAPH, "Start and end anchors belong to different TrackGraphs.", 0.0, maxDist);
         }
 
         TrackGraph graph = startLoc.graph;
         PathSearchResult search = findShortestPath(graph, startLoc, endLoc, maxDist);
         if (search.status != Status.OK) {
-            return DeploymentPlan.failed(search.status, search.message, search.totalLength, maxDist);
+            return DeploymentPlan.failed(dim, search.status, search.message, search.totalLength, maxDist);
         }
         if (search.totalLength < 2.0) {
-            return DeploymentPlan.failed(Status.TOO_SHORT, "Selected track segment is too short (< 2 blocks).", search.totalLength, maxDist);
+            return DeploymentPlan.failed(dim, Status.TOO_SHORT, "Selected track segment is too short (< 2 blocks).", search.totalLength, maxDist);
         }
 
         List<PathSample> samples = samplePath(graph, search.slices, search.totalLength);
         if (samples.size() < 2) {
-            return DeploymentPlan.failed(Status.TOO_SHORT, "Unable to sample track path.", search.totalLength, maxDist);
+            return DeploymentPlan.failed(dim, Status.TOO_SHORT, "Unable to sample track path.", search.totalLength, maxDist);
         }
 
         int ceeMaxSpan = getCeeMaxCatenarySpan();
@@ -300,7 +304,7 @@ public final class TrackPathTracer {
         }
 
         if (holders.size() < 2 || spans.isEmpty()) {
-            return DeploymentPlan.failed(Status.TOO_SHORT, "Could not generate valid catenary spans.", search.totalLength, maxDist);
+            return DeploymentPlan.failed(dim, Status.TOO_SHORT, "Could not generate valid catenary spans.", search.totalLength, maxDist);
         }
 
         // Compute diagnostics over actual snapped spans
@@ -338,6 +342,7 @@ public final class TrackPathTracer {
         AABB bounds = computeCorridorBounds(samples, holders, supports);
 
         return new DeploymentPlan(
+                dim,
                 Status.OK,
                 "OK",
                 search.totalLength,
