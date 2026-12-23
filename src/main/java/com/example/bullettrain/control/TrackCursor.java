@@ -327,7 +327,7 @@ public final class TrackCursor {
         DirectedTrackEdge currentEdge;
         double currentS;
 
-        Vec3 rawDir = rawEdge.getDirection(true);
+        Vec3 rawDir = rawEdge.getDirectionAt(rawPos);
         double align = rawDir.x * this.travelDir.x + rawDir.y * this.travelDir.y + rawDir.z * this.travelDir.z;
         if (align >= 0.0) {
             currentEdge = new DirectedTrackEdge(rawEdge);
@@ -497,7 +497,7 @@ public final class TrackCursor {
         DirectedTrackEdge currentEdge;
         double currentS;
 
-        Vec3 rawDir = rawEdge.getDirection(true);
+        Vec3 rawDir = rawEdge.getDirectionAt(rawPos);
         double align = rawDir.x * this.travelDir.x + rawDir.y * this.travelDir.y + rawDir.z * this.travelDir.z;
         if (align >= 0.0) {
             currentEdge = new DirectedTrackEdge(rawEdge);
@@ -585,7 +585,7 @@ public final class TrackCursor {
         TrackEdge rawEdge = fp.edge;
         double edgeLen = rawEdge.getLength();
         double rawPos = Math.max(0.0, Math.min(edgeLen, fp.position));
-        Vec3 rawDir = rawEdge.getDirection(true);
+        Vec3 rawDir = rawEdge.getDirectionAt(rawPos);
         double align = rawDir.x * dir.x + rawDir.y * dir.y + rawDir.z * dir.z;
 
         DirectedTrackEdge oriented;

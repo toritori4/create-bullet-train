@@ -973,7 +973,7 @@ public final class TrainPhysicsBridge implements CartStateStore {
         TrainSlot slot = slots.computeIfAbsent(consistId, TrainSlot::new);
         slot.leadTrainId = consist.leadCar().trainId();
 
-        List<UUID> memberIds = consist.allTrainIds();
+        List<UUID> memberIds = consist.travelOrderTrainIds();
         List<UUID> previousMembers = consistMembers.put(consistId, memberIds);
         if (previousMembers != null) {
             for (UUID oldMember : previousMembers) {
@@ -1250,14 +1250,65 @@ public final class TrainPhysicsBridge implements CartStateStore {
         }
         liveTrains.sort(Comparator.comparing(SableTrain::id));
 
+        Map<UUID, Map<UUID, CarPhysicsEntry>> groupedByTrainId = new LinkedHashMap<>();
         for (SableTrain train : liveTrains) {
             ServerSubLevel subLevel = resolveSubLevel(container, train);
             if (subLevel == null) {
                 continue;
             }
             UUID consistId = resolveConsistIdForPhysics(level, train);
-            groups.computeIfAbsent(consistId, k -> new ArrayList<>())
-                    .add(new CarPhysicsEntry(train, subLevel, RigidBodyHandle.of(subLevel)));
+            groupedByTrainId.computeIfAbsent(consistId, k -> new LinkedHashMap<>())
+                    .put(train.id(), new CarPhysicsEntry(train, subLevel, RigidBodyHandle.of(subLevel)));
+        }
+
+        // Order each consist strictly in physical front-to-rear chain order (B-04) so chainRefDir
+        // propagates cleanly across >90 deg curves without inverting rear car impulses.
+        for (Map.Entry<UUID, Map<UUID, CarPhysicsEntry>> e : groupedByTrainId.entrySet()) {
+            UUID consistId = e.getKey();
+            Map<UUID, CarPhysicsEntry> byId = e.getValue();
+            if (byId.size() <= 1) {
+                groups.put(consistId, new ArrayList<>(byId.values()));
+                continue;
+            }
+            List<CarPhysicsEntry> ordered = new ArrayList<>(byId.size());
+            List<UUID> knownTravelOrder = consistMembers.get(consistId);
+            if (knownTravelOrder != null && !knownTravelOrder.isEmpty()) {
+                for (UUID memberId : knownTravelOrder) {
+                    CarPhysicsEntry entry = byId.remove(memberId);
+                    if (entry != null) {
+                        ordered.add(entry);
+                    }
+                }
+            } else {
+                CarPhysicsEntry first = byId.values().iterator().next();
+                SableTrain.Car firstCar = first.train().car();
+                if (firstCar != null && firstCar.subLevelId() != null) {
+                    List<UUID> chainSubs = TrainConsist.orderedChainThisTick(level, firstCar.subLevelId());
+                    if (chainSubs != null && chainSubs.size() > 1) {
+                        TrainSlot slot = slots.get(consistId);
+                        UUID preferredLead = slot != null ? slot.leadTrainId : null;
+                        List<CarPhysicsEntry> chainEntries = new ArrayList<>(chainSubs.size());
+                        for (UUID subId : chainSubs) {
+                            SableTrain member = SableTrainRegistry.bySubLevel(subId);
+                            if (member != null) {
+                                CarPhysicsEntry entry = byId.remove(member.id());
+                                if (entry != null) {
+                                    chainEntries.add(entry);
+                                }
+                            }
+                        }
+                        if (preferredLead != null && chainEntries.size() > 1
+                                && preferredLead.equals(chainEntries.get(chainEntries.size() - 1).train().id())) {
+                            java.util.Collections.reverse(chainEntries);
+                        }
+                        ordered.addAll(chainEntries);
+                    }
+                }
+            }
+            if (!byId.isEmpty()) {
+                ordered.addAll(byId.values());
+            }
+            groups.put(consistId, ordered);
         }
         return groups;
     }
@@ -2725,14 +2776,16 @@ public final class TrainPhysicsBridge implements CartStateStore {
         if (refDir == null || refDir.lengthSquared() < 1.0e-9) {
             return;
         }
+        Vector3d chainRefDir = new Vector3d(refDir);
         for (CarPhysicsEntry entry : members) {
             if (entry.handle() == null) {
                 continue;
             }
-            Vector3d carAxis = resolveAlignedCarAxis(entry.train(), refDir, new Vector3d());
+            Vector3d carAxis = resolveAlignedCarAxis(entry.train(), chainRefDir, new Vector3d());
             if (carAxis == null || carAxis.lengthSquared() < 1.0e-9) {
                 continue;
             }
+            chainRefDir = carAxis;
             Vector3d currentVel = entry.handle().getLinearVelocity(new Vector3d());
             Vector3d railVel = hasLiveCarriage(entry.train())
                     ? SableTrainDriver.railVelocityUnder(entry.subLevel(), entry.train().car())

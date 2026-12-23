@@ -275,6 +275,14 @@ public record TrainConsistSnapshot(
         return ids;
     }
 
+    public List<UUID> travelOrderTrainIds() {
+        List<UUID> ids = new ArrayList<>(cars.size());
+        for (CarSnapshot car : cars) {
+            ids.add(car.trainId());
+        }
+        return ids;
+    }
+
     @Nullable
     public CarSnapshot findCarBySubLevelId(UUID subLevelId) {
         for (CarSnapshot car : canonicalCars) {
@@ -293,6 +301,15 @@ public record TrainConsistSnapshot(
             ServerLevel level,
             @Nullable ServerSubLevelContainer container,
             Map<UUID, Vector3d> preferredTravelDirs
+    ) {
+        return discoverConsists(level, container, preferredTravelDirs, Map.of());
+    }
+
+    public static List<TrainConsistSnapshot> discoverConsists(
+            ServerLevel level,
+            @Nullable ServerSubLevelContainer container,
+            Map<UUID, Vector3d> preferredTravelDirs,
+            Map<UUID, UUID> previousLeadTrainIds
     ) {
         List<SableTrain> candidates = new ArrayList<>();
         for (SableTrain t : SableTrainRegistry.all()) {
@@ -347,7 +364,9 @@ public record TrainConsistSnapshot(
 
             visitedSubLevels.addAll(memberSubIds);
 
-            TrainConsistSnapshot snapshot = buildConsistSnapshot(level, container, memberSubIds, preferredTravelDirs);
+            TrainConsistSnapshot snapshot = buildConsistSnapshot(
+                    level, container, memberSubIds, preferredTravelDirs, previousLeadTrainIds
+            );
             if (snapshot != null) {
                 consists.add(snapshot);
             }
@@ -428,7 +447,8 @@ public record TrainConsistSnapshot(
             ServerLevel level,
             @Nullable ServerSubLevelContainer container,
             List<UUID> chainSubIds,
-            Map<UUID, Vector3d> preferredTravelDirs
+            Map<UUID, Vector3d> preferredTravelDirs,
+            Map<UUID, UUID> previousLeadTrainIds
     ) {
         List<SableTrain> chainTrains = new ArrayList<>(chainSubIds.size());
         for (UUID subId : chainSubIds) {
@@ -454,7 +474,9 @@ public record TrainConsistSnapshot(
             Collections.reverse(canonicalOrder);
         }
 
-        List<SableTrain> travelOrder = orientFrontToRear(container, canonicalOrder, consistId, preferredTravelDirs);
+        List<SableTrain> travelOrder = orientFrontToRear(
+                container, canonicalOrder, consistId, preferredTravelDirs, previousLeadTrainIds
+        );
 
         int carCount = canonicalOrder.size();
         int busTieIndex = Phase1Config.resolveBusTieCouplerIndex(carCount);
@@ -694,33 +716,76 @@ public record TrainConsistSnapshot(
             @Nullable ServerSubLevelContainer container,
             List<SableTrain> canonicalOrder,
             UUID consistId,
-            Map<UUID, Vector3d> preferredTravelDirs
+            Map<UUID, Vector3d> preferredTravelDirs,
+            Map<UUID, UUID> previousLeadTrainIds
     ) {
         int n = canonicalOrder.size();
         if (n <= 1) {
             return canonicalOrder;
         }
         SableTrain endA = canonicalOrder.get(0);
+        SableTrain adjA = canonicalOrder.get(1);
         SableTrain endB = canonicalOrder.get(n - 1);
+        SableTrain adjB = canonicalOrder.get(n - 2);
 
-        Vector3d prefDir = preferredTravelDirs.get(consistId);
-        if (prefDir != null && prefDir.lengthSquared() > 1.0e-6 && container != null) {
+        if (container != null) {
             ServerSubLevel subA = TrainPhysicsBridge.resolveSubLevel(container, endA);
+            ServerSubLevel subAdjA = TrainPhysicsBridge.resolveSubLevel(container, adjA);
             ServerSubLevel subB = TrainPhysicsBridge.resolveSubLevel(container, endB);
-            if (subA != null && subB != null) {
-                Vector3d posA = subA.logicalPose().position();
-                Vector3d posB = subB.logicalPose().position();
-                double dot = (posA.x - posB.x) * prefDir.x
-                        + (posA.y - posB.y) * prefDir.y
-                        + (posA.z - posB.z) * prefDir.z;
-                if (Math.abs(dot) > 0.5) {
-                    if (dot > 0.0) {
-                        return canonicalOrder;
+            ServerSubLevel subAdjB = TrainPhysicsBridge.resolveSubLevel(container, adjB);
+            if (subA != null && subAdjA != null && subB != null && subAdjB != null) {
+                Vector3d outA = new Vector3d(subA.logicalPose().position()).sub(subAdjA.logicalPose().position());
+                Vector3d outB = new Vector3d(subB.logicalPose().position()).sub(subAdjB.logicalPose().position());
+                double lenSqA = outA.lengthSquared();
+                double lenSqB = outB.lengthSquared();
+                if (lenSqA > 1.0e-6 && lenSqB > 1.0e-6) {
+                    outA.div(Math.sqrt(lenSqA));
+                    outB.div(Math.sqrt(lenSqB));
+
+                    // 1) Live end-car velocity projected onto outward local chain vectors (immune to 90-180 deg U-turns).
+                    //    Leading car moves OUTWARD (+v along out), trailing car moves INWARD (-v along out).
+                    double velOutA = computeEndOutwardSpeedBps(endA, subA, outA);
+                    double velOutB = computeEndOutwardSpeedBps(endB, subB, outB);
+                    double velDiff = velOutA - velOutB;
+                    if (Math.abs(velDiff) > 0.15) {
+                        if (velDiff > 0.0) {
+                            return canonicalOrder;
+                        }
+                        List<SableTrain> rev = new ArrayList<>(canonicalOrder);
+                        Collections.reverse(rev);
+                        return rev;
                     }
-                    List<SableTrain> rev = new ArrayList<>(canonicalOrder);
-                    Collections.reverse(rev);
-                    return rev;
+
+                    // 2) Standstill / very-low-speed: compare local end vectors against preferredTravelDir.
+                    //    On symmetric 180 deg U-turns where outA ~ outB (|dotA - dotB| <= 0.35), fall through to prevLeadId.
+                    Vector3d prefDir = preferredTravelDirs.get(consistId);
+                    if (prefDir != null && prefDir.lengthSquared() > 1.0e-6) {
+                        Vector3d prefNorm = new Vector3d(prefDir).normalize();
+                        double dotA = outA.dot(prefNorm);
+                        double dotB = outB.dot(prefNorm);
+                        if (Math.abs(dotA - dotB) > 0.35) {
+                            if (dotA > dotB) {
+                                return canonicalOrder;
+                            }
+                            List<SableTrain> rev = new ArrayList<>(canonicalOrder);
+                            Collections.reverse(rev);
+                            return rev;
+                        }
+                    }
                 }
+            }
+        }
+
+        // 3) Preserve previous lead car across standstill on symmetric U-turns
+        UUID prevLeadId = previousLeadTrainIds != null ? previousLeadTrainIds.get(consistId) : null;
+        if (prevLeadId != null) {
+            if (prevLeadId.equals(endA.id())) {
+                return canonicalOrder;
+            }
+            if (prevLeadId.equals(endB.id())) {
+                List<SableTrain> rev = new ArrayList<>(canonicalOrder);
+                Collections.reverse(rev);
+                return rev;
             }
         }
 
@@ -737,17 +802,17 @@ public record TrainConsistSnapshot(
                     return canonicalOrder;
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Exception | LinkageError ignored) {
         }
 
         if (container != null && TrainPhysicsBridge.hasLiveCarriage(endA)) {
             Vector3d tan = SableTrainDriver.railTangent(endA.car());
             ServerSubLevel subA = TrainPhysicsBridge.resolveSubLevel(container, endA);
-            ServerSubLevel subB = TrainPhysicsBridge.resolveSubLevel(container, endB);
-            if (tan != null && tan.lengthSquared() > 1.0e-6 && subA != null && subB != null) {
+            ServerSubLevel subAdjA = TrainPhysicsBridge.resolveSubLevel(container, adjA);
+            if (tan != null && tan.lengthSquared() > 1.0e-6 && subA != null && subAdjA != null) {
                 Vector3d posA = subA.logicalPose().position();
-                Vector3d posB = subB.logicalPose().position();
-                double dot = (posA.x - posB.x) * tan.x + (posA.z - posB.z) * tan.z;
+                Vector3d posAdjA = subAdjA.logicalPose().position();
+                double dot = (posA.x - posAdjA.x) * tan.x + (posA.z - posAdjA.z) * tan.z;
                 if (dot < 0.0) {
                     List<SableTrain> rev = new ArrayList<>(canonicalOrder);
                     Collections.reverse(rev);
@@ -756,6 +821,19 @@ public record TrainConsistSnapshot(
             }
         }
         return canonicalOrder;
+    }
+
+    private static double computeEndOutwardSpeedBps(SableTrain train, ServerSubLevel sub, Vector3d outwardUnit) {
+        dev.ryanhcode.sable.api.physics.handle.RigidBodyHandle handle =
+                dev.ryanhcode.sable.api.physics.handle.RigidBodyHandle.of(sub);
+        if (handle == null) {
+            return 0.0;
+        }
+        Vector3d bodyVel = handle.getLinearVelocity(new Vector3d());
+        Vector3d railVel = TrainPhysicsBridge.hasLiveCarriage(train)
+                ? SableTrainDriver.railVelocityUnder(sub, train.car())
+                : new Vector3d();
+        return bodyVel.sub(railVel).dot(outwardUnit);
     }
 
     private static double estimateConsistLength(List<CarSnapshot> travelSnapshots) {
