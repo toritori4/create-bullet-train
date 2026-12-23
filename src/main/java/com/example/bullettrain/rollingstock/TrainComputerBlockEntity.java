@@ -58,6 +58,7 @@ public class TrainComputerBlockEntity extends KineticBlockEntity {
     private int maxBackupTicks;
     private boolean lastPrimarySuOk;
     private boolean lastPrimaryAtoRpmOk;
+    private boolean atoRpmLatchedForBackup;
     private BackupSource lastSyncedBackupSource = BackupSource.NONE;
     private int lastSyncedBackupBucket = -1;
     private boolean lastSyncedPrimarySuOk;
@@ -143,7 +144,8 @@ public class TrainComputerBlockEntity extends KineticBlockEntity {
         }
 
         if (primaryAtcOk) {
-            // Recharge backup store smoothly while primary SU is healthy
+            // Recharge backup store smoothly while primary SU is healthy and latch whether 128 RPM ATO tier was active
+            this.atoRpmLatchedForBackup = primaryAtoOk;
             if (this.maxBackupTicks > 0) {
                 this.backupRemainingTicks = Math.min(this.maxBackupTicks, this.backupRemainingTicks + 4);
             } else {
@@ -152,17 +154,23 @@ public class TrainComputerBlockEntity extends KineticBlockEntity {
         } else if (this.backupRemainingTicks > 0) {
             // Drain backup ticks during power/SU cutout (System B UPS drains in lockstep if present)
             this.backupRemainingTicks = Math.max(0, this.backupRemainingTicks - 1);
+            if (this.backupRemainingTicks == 0) {
+                this.atoRpmLatchedForBackup = false;
+            }
             if (hasCompactUps && !hasFlywheel) {
                 for (Direction dir : Direction.values()) {
                     BlockPos neighborPos = worldPosition.relative(dir);
                     if (level.isLoaded(neighborPos)
                             && level.getBlockEntity(neighborPos) instanceof CompactUpsBlockEntity ups
-                            && !ups.isRemoved()) {
+                            && !ups.isRemoved()
+                            && ups.hasCharge()) {
                         ups.consumeTick();
                         break;
                     }
                 }
             }
+        } else {
+            this.atoRpmLatchedForBackup = false;
         }
 
         this.lastPrimarySuOk = primaryAtcOk;
@@ -210,8 +218,12 @@ public class TrainComputerBlockEntity extends KineticBlockEntity {
         return lastPrimarySuOk || backupRemainingTicks > 0;
     }
 
+    public boolean isAtoBackupLatched() {
+        return atoRpmLatchedForBackup;
+    }
+
     public boolean isAtoPowered() {
-        return lastPrimaryAtoRpmOk || (backupRemainingTicks > 0 && lastPrimaryAtoRpmOk);
+        return lastPrimaryAtoRpmOk || (backupRemainingTicks > 0 && atoRpmLatchedForBackup);
     }
 
     public String getRollingStockProfileId() {
@@ -234,6 +246,7 @@ public class TrainComputerBlockEntity extends KineticBlockEntity {
         compound.putString("BackupSource", detectedBackupSource.wireName());
         compound.putBoolean("PrimarySuOk", lastPrimarySuOk);
         compound.putBoolean("PrimaryAtoOk", lastPrimaryAtoRpmOk);
+        compound.putBoolean("AtoBackupLatch", atoRpmLatchedForBackup);
         if (rollingStockProfileId != null && !rollingStockProfileId.isEmpty()) {
             compound.putString("RollingStockProfile", rollingStockProfileId);
         }
@@ -246,6 +259,9 @@ public class TrainComputerBlockEntity extends KineticBlockEntity {
         this.maxBackupTicks = compound.getInt("MaxBackupTicks");
         this.lastPrimarySuOk = compound.getBoolean("PrimarySuOk");
         this.lastPrimaryAtoRpmOk = compound.getBoolean("PrimaryAtoOk");
+        this.atoRpmLatchedForBackup = compound.contains("AtoBackupLatch")
+                ? compound.getBoolean("AtoBackupLatch")
+                : this.lastPrimaryAtoRpmOk;
         this.rollingStockProfileId = compound.contains("RollingStockProfile")
                 ? compound.getString("RollingStockProfile")
                 : "";

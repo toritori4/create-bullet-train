@@ -384,19 +384,25 @@ public final class AtcController {
                 checkTranspondersInInterval(level, currEdge.edge(), lo, hi, st, obsTick);
             }
         } else {
-            // Crossed one or more edge boundaries since last tick:
-            // 1) Tail of previous edge [prevScanS, prevLen]
-            checkTranspondersInInterval(level, st.prevScanEdge.edge(), st.prevScanS, st.prevScanEdge.length(), st, obsTick);
-            // 2) Intermediate edges in traversedEdgesSinceLastTick (excluding final currEdge)
+            // B-10: Never sweep uncrossed spans on exact edge reversal (A->B to B->A) or
+            // standstill direction flip / multi-car lead swap where traversedEdgesSinceLastTick is empty.
+            boolean exactReverse = st.prevScanEdge.fromLocation().equals(currEdge.toLocation())
+                    && st.prevScanEdge.toLocation().equals(currEdge.fromLocation());
             List<DirectedTrackEdge> traversed = cursor.traversedEdgesSinceLastTick();
-            for (DirectedTrackEdge mid : traversed) {
-                if (mid == null || mid.equals(currEdge)) {
-                    continue;
+            if (!exactReverse && !traversed.isEmpty()) {
+                // Crossed one or more edge boundaries since last tick:
+                // 1) Tail of previous edge [prevScanS, prevLen]
+                checkTranspondersInInterval(level, st.prevScanEdge.edge(), st.prevScanS, st.prevScanEdge.length(), st, obsTick);
+                // 2) Intermediate edges in traversedEdgesSinceLastTick (excluding final currEdge)
+                for (DirectedTrackEdge mid : traversed) {
+                    if (mid == null || mid.equals(currEdge)) {
+                        continue;
+                    }
+                    checkTranspondersInInterval(level, mid.edge(), 0.0, mid.length(), st, obsTick);
                 }
-                checkTranspondersInInterval(level, mid.edge(), 0.0, mid.length(), st, obsTick);
+                // 3) Head of current edge [0, currS]
+                checkTranspondersInInterval(level, currEdge.edge(), 0.0, currS, st, obsTick);
             }
-            // 3) Head of current edge [0, currS]
-            checkTranspondersInInterval(level, currEdge.edge(), 0.0, currS, st, obsTick);
         }
 
         st.prevScanEdge = currEdge;

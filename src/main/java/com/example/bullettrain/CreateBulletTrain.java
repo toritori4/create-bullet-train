@@ -93,6 +93,9 @@ public class CreateBulletTrain {
         this.pantographCommands = new PantographCommands(this.phase0aOrchestrator);
 
         ModNetworking.setTogglePantographHandler(this.phase0aOrchestrator::handlePlayerTogglePantograph);
+        com.example.bullettrain.rollingstock.TrainComputerBlock.setResetEbHandler(
+                this.phase0aOrchestrator::handlePlayerResetComputerEb
+        );
         modEventBus.addListener(this::onCommonSetup);
         modEventBus.addListener(ModNetworking::onRegisterPayloadHandlers);
 

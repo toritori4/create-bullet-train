@@ -117,6 +117,7 @@ public final class Phase0aOrchestrator {
 
     private final Map<UUID, TrackCursor> cursors = new HashMap<>();
     private final Map<UUID, Vector3d> preferredTravelDirs = new HashMap<>();
+    private final Map<UUID, UUID> previousLeadTrainIds = new HashMap<>();
     private final Map<UUID, ResourceKey<Level>> consistDimensions = new HashMap<>();
     private final Map<UUID, TrainConsistSnapshot> lastConsists = new HashMap<>();
     private final Map<UUID, SplineChunkPreloader.PreloadSnapshot> lastPreloadSnapshots = new HashMap<>();
@@ -324,7 +325,9 @@ public final class Phase0aOrchestrator {
         ServerSubLevelContainer container = SubLevelContainer.getContainer(level);
         ResourceKey<Level> dim = level.dimension();
 
-        List<TrainConsistSnapshot> consists = TrainConsistSnapshot.discoverConsists(level, container, preferredTravelDirs);
+        List<TrainConsistSnapshot> consists = TrainConsistSnapshot.discoverConsists(
+                level, container, preferredTravelDirs, previousLeadTrainIds
+        );
 
         Set<UUID> liveConsistsInThisLevel = new HashSet<>();
         for (TrainConsistSnapshot consist : consists) {
@@ -332,6 +335,7 @@ public final class Phase0aOrchestrator {
             liveConsistsInThisLevel.add(consistId);
             consistDimensions.put(consistId, dim);
             lastConsists.put(consistId, consist);
+            previousLeadTrainIds.put(consistId, consist.leadCar().trainId());
         }
         preloader.syncMultiConsistBudget(lastConsists.size());
         for (TrainConsistSnapshot consist : consists) {
@@ -358,6 +362,7 @@ public final class Phase0aOrchestrator {
             for (UUID id : removed) {
                 cursors.remove(id);
                 preferredTravelDirs.remove(id);
+                previousLeadTrainIds.remove(id);
                 consistDimensions.remove(id);
                 lastConsists.remove(id);
                 lastPreloadSnapshots.remove(id);
@@ -497,6 +502,24 @@ public final class Phase0aOrchestrator {
         TrainComputerMonitor.ComputerSnapshot computer = phase2Enabled
                 ? computerMonitor.evaluate(consist, speedBps, controlLinkActive, atoController.isEnabled(consistId))
                 : TrainComputerMonitor.ComputerSnapshot.unequipped();
+        // B-02: Survival driver cab EB reset — holding Space for 1.0 s (20 ticks) at standstill after
+        // restoring SU/comm releases the TrainComputer EB latch and notifies the seated driver.
+        if (phase2Enabled && computer.ebLatched()) {
+            ServerPlayer spaceDriver = findSpaceHoldingDriver(level, consist);
+            boolean healthyStandstillHold = spaceDriver != null
+                    && isStopped
+                    && !computer.suLost()
+                    && !computer.commLost();
+            if (computerMonitor.tickSpaceHoldReset(consistId, healthyStandstillHold)) {
+                TrainComputerMonitor.ResetResult rr = computerMonitor.tryResetEmergencyBrake(consistId, speedBps);
+                sendComputerResetFeedback(spaceDriver, rr);
+                if (rr.released()) {
+                    computer = computerMonitor.evaluate(consist, speedBps, controlLinkActive, atoController.isEnabled(consistId));
+                }
+            }
+        } else if (phase2Enabled) {
+            computerMonitor.tickSpaceHoldReset(consistId, false);
+        }
         lastComputerSnapshots.put(consistId, computer);
         boolean activeTiltAllowed = !phase2Enabled || computer.atoOperational();
 
@@ -673,16 +696,20 @@ public final class Phase0aOrchestrator {
             if (benchTargetBps != null) {
                 effectiveBenchTargetBps = Math.min(effectiveBenchTargetBps, atc.atcSpeedLimitBps());
             }
-            if (finalAllowedTraction > 0.0 && finalBrakeAccel <= 0.0) {
-                if (atc.recommendedBrakeAccelBps2() > 0.0 || speedBps > atc.atcSpeedLimitBps() + 0.05) {
-                    finalAllowedTraction = 0.0;
-                    finalBrakeAccel = Math.max(finalBrakeAccel, Math.max(0.5, atc.recommendedBrakeAccelBps2()));
+            // B-06: Apply Digital ATC braking via Math.max even when Stage 1B mild overspeed or
+            // ProtectionEnvelopeController hysteresis already zeroed traction (never skip block-occupancy / TSR braking).
+            if (atc.recommendedBrakeAccelBps2() > 0.0 || speedBps > atc.atcSpeedLimitBps() + 0.05) {
+                double atcBrake = Math.max(0.5, atc.recommendedBrakeAccelBps2());
+                finalAllowedTraction = 0.0;
+                boolean atcDominant = !engineProtectionOrEb && atcBrake >= finalBrakeAccel;
+                finalBrakeAccel = Math.max(finalBrakeAccel, atcBrake);
+                if (atcDominant) {
                     activeControlLayer = "digital_atc";
-                } else if (atc.deadSectionNotice()) {
-                    // Dead-section advance notice: cut traction for coasting through neutral zone
-                    finalAllowedTraction = 0.0;
-                    activeControlLayer = "digital_atc_dead_section";
                 }
+            } else if (atc.deadSectionNotice() && finalAllowedTraction > 0.0 && finalBrakeAccel <= 0.0) {
+                // Dead-section advance notice: cut traction for coasting through neutral zone
+                finalAllowedTraction = 0.0;
+                activeControlLayer = "digital_atc_dead_section";
             }
         }
 
@@ -868,7 +895,10 @@ public final class Phase0aOrchestrator {
                 } else {
                     // Invalid / HV breaker OPEN / disconnected / no energized motors / TTL-expired / gen-mismatched / bridging -> ZERO traction guaranteed
                     finalAllowedTraction = 0.0;
-                    ceePropulsionActive = false;
+                    // B-01: During normal manual driving (!benchActive), keep HIGH bypass active with 0 traction
+                    // so P-key pantograph lower, 1-panto air-section gaps, dead sections, and non-electrified track
+                    // coast cleanly without Loconautics stray thrust or an unwanted b_min=6.0 EB slam.
+                    ceePropulsionActive = manualAnalogActive && !benchActive;
                     ceeTractionAccel = 0.0;
 
                     if (!hvBreakerOpen) {
@@ -885,13 +915,20 @@ public final class Phase0aOrchestrator {
                                 && !(p4a.resultGen() == consistStep15.circuitGen() && p4a.underVoltage());
 
                         if (!plannedBbmBreak && !normalConnectHandshake) {
-                            boolean faultOrLostSupply = consistStep15.forceDisconnectActive()
+                            boolean faultRecordingActive = benchActive
+                                    || phase0bTelemetryLogger.isRecording()
+                                    || phase1aTelemetryLogger.isRecording()
+                                    || phase3aTelemetryLogger.isRecording()
+                                    || phase3cTelemetryLogger.isRecording();
+                            boolean hardFault = consistStep15.forceDisconnectActive()
                                     || consistStep15.delayFaultActive()
                                     || p4a.ttlExpired()
-                                    || p4a.bridgingDetected()
-                                    || (consistStep15.wasEnergizedRecently() && !consistStep15.anyPantoConnected())
-                                    || (benchActive && (!p4a.resultValid() || !hasEnergizedMotors));
-                            if (faultOrLostSupply) {
+                                    || p4a.bridgingDetected();
+                            boolean benchOrRecordingLostSupply = faultRecordingActive
+                                    && ((consistStep15.wasEnergizedRecently() && !consistStep15.anyPantoConnected())
+                                    || (benchActive && (!p4a.resultValid() || !hasEnergizedMotors)));
+                            if (hardFault || benchOrRecordingLostSupply) {
+                                ceePropulsionActive = false;
                                 finalBrakeAccel = Math.max(finalBrakeAccel, Phase0aConfig.bMin());
                                 engineProtectionOrEb = true;
                             }
@@ -1462,6 +1499,7 @@ public final class Phase0aOrchestrator {
         physicsBridge.clearAll();
         cursors.clear();
         preferredTravelDirs.clear();
+        previousLeadTrainIds.clear();
         consistDimensions.clear();
         lastConsists.clear();
         lastPreloadSnapshots.clear();
@@ -1490,8 +1528,21 @@ public final class Phase0aOrchestrator {
     }
 
     private static Vector3d observeConsistRelVelWorld(TrainConsistSnapshot consist) {
-        Vector3d weightedSum = new Vector3d();
+        TrainConsistSnapshot.CarSnapshot lead = consist.leadCar();
+        Vector3d leadAxis = null;
+        if (!lead.train().isDerailed() && TrainPhysicsBridge.hasLiveCarriage(lead.train())) {
+            Vector3d rawLeadTan = SableTrainDriver.railTangent(lead.train().car());
+            if (rawLeadTan != null && rawLeadTan.lengthSquared() > 1.0e-9) {
+                leadAxis = new Vector3d(rawLeadTan).normalize();
+            }
+        }
+
+        // B-03: Project each car's relative velocity onto its own chain-aligned rail tangent
+        // before mass-weighting so 90-180 deg curves never cancel front/rear velocity vectors.
+        Vector3d chainRefDir = leadAxis != null ? new Vector3d(leadAxis) : null;
+        double sumMassVel = 0.0;
         double massSum = 0.0;
+        Vector3d fallbackWeightedVec = new Vector3d();
         for (TrainConsistSnapshot.CarSnapshot car : consist.cars()) {
             ServerSubLevel sub = car.subLevel();
             if (sub == null) {
@@ -1507,18 +1558,42 @@ public final class Phase0aOrchestrator {
                     : new Vector3d();
             Vector3d relVel = bodyVel.sub(railVel);
             double w = Math.max(1.0, car.totalCarMass());
-            weightedSum.fma(w, relVel);
+            fallbackWeightedVec.fma(w, relVel);
+
+            Vector3d carAxis = null;
+            if (!car.train().isDerailed() && TrainPhysicsBridge.hasLiveCarriage(car.train())) {
+                Vector3d tan = SableTrainDriver.railTangent(car.train().car());
+                if (tan != null && tan.lengthSquared() > 1.0e-9) {
+                    carAxis = new Vector3d(tan).normalize();
+                }
+            }
+            if (carAxis == null && chainRefDir != null) {
+                carAxis = new Vector3d(chainRefDir);
+            } else if (carAxis == null && relVel.lengthSquared() > 1.0e-6) {
+                carAxis = new Vector3d(relVel).normalize();
+            }
+            if (carAxis != null) {
+                if (chainRefDir != null && carAxis.dot(chainRefDir) < 0.0) {
+                    carAxis.negate();
+                }
+                chainRefDir = carAxis;
+                if (leadAxis == null) {
+                    leadAxis = new Vector3d(carAxis);
+                }
+                sumMassVel += w * relVel.dot(carAxis);
+            } else {
+                sumMassVel += w * relVel.length();
+            }
             massSum += w;
         }
         if (massSum > 0.0) {
-            return weightedSum.div(massSum);
-        }
-        TrainConsistSnapshot.CarSnapshot lead = consist.leadCar();
-        if (TrainPhysicsBridge.hasLiveCarriage(lead.train())) {
-            Vector3d tan = SableTrainDriver.railTangent(lead.train().car());
-            if (tan != null && tan.lengthSquared() > 1.0e-9) {
-                return tan.normalize().mul(lead.train().speed() * 20.0);
+            if (leadAxis != null) {
+                return new Vector3d(leadAxis).mul(sumMassVel / massSum);
             }
+            return fallbackWeightedVec.div(massSum);
+        }
+        if (leadAxis != null) {
+            return new Vector3d(leadAxis).mul(lead.train().speed() * 20.0);
         }
         return new Vector3d();
     }
@@ -2287,6 +2362,95 @@ public final class Phase0aOrchestrator {
                 ? "message.bullet_train.pantograph.consist_auto_raise"
                 : "message.bullet_train.pantograph.consist_force_lower";
         player.displayClientMessage(Component.translatable(key), true);
+    }
+
+    /**
+     * Survival driver EB-latch reset invoked when right-clicking a {@code TrainComputerBlock} (B-02).
+     * Resolves the owning consist from the clicked Sable SubLevel (or the player's ridden/tracked sublevel)
+     * and displays localized action-bar feedback.
+     */
+    public boolean handlePlayerResetComputerEb(ServerPlayer player, Level clickedLevel, net.minecraft.core.BlockPos clickedPos) {
+        UUID foundConsistId = null;
+        dev.ryanhcode.sable.sublevel.SubLevel containingSub = dev.ryanhcode.sable.Sable.HELPER.getContaining(clickedLevel, clickedPos);
+        if (containingSub != null) {
+            UUID subId = containingSub.getUniqueId();
+            for (TrainConsistSnapshot snap : lastConsists.values()) {
+                if (snap.findCarBySubLevelId(subId) != null) {
+                    foundConsistId = snap.consistId();
+                    break;
+                }
+            }
+        }
+        if (foundConsistId == null) {
+            SubLevelAccess sub = SableCompanion.INSTANCE.getTrackingOrVehicleSubLevel(player);
+            if (sub != null) {
+                UUID subId = sub.getUniqueId();
+                for (TrainConsistSnapshot snap : lastConsists.values()) {
+                    if (snap.findCarBySubLevelId(subId) != null) {
+                        foundConsistId = snap.consistId();
+                        break;
+                    }
+                }
+            }
+        }
+        if (foundConsistId == null) {
+            player.displayClientMessage(Component.translatable("message.bullet_train.computer.not_on_train"), true);
+            return false;
+        }
+        double speedBps = physicsBridge.getLastMeasuredSpeedBps(foundConsistId);
+        TrainComputerMonitor.ResetResult rr = computerMonitor.tryResetEmergencyBrake(foundConsistId, speedBps);
+        sendComputerResetFeedback(player, rr);
+        return true;
+    }
+
+    private static void sendComputerResetFeedback(@Nullable ServerPlayer player, TrainComputerMonitor.ResetResult rr) {
+        if (player == null || rr == null) {
+            return;
+        }
+        Component msg = switch (rr.status()) {
+            case RELEASED -> Component.translatable("message.bullet_train.computer.eb_reset_ok");
+            case NOT_LATCHED -> Component.translatable("message.bullet_train.computer.eb_not_latched");
+            case FAULT_ACTIVE -> Component.translatable("message.bullet_train.computer.eb_reset_fault");
+            case WAIT_RECOVERY -> Component.translatable(
+                    "message.bullet_train.computer.eb_reset_wait",
+                    rr.stableRecoveryTicks(),
+                    rr.requiredTicks()
+            );
+        };
+        player.displayClientMessage(msg, true);
+    }
+
+    @Nullable
+    private static ServerPlayer findSpaceHoldingDriver(ServerLevel level, TrainConsistSnapshot consist) {
+        MinecraftServer server = level.getServer();
+        if (server == null) {
+            return null;
+        }
+        for (TrainConsistSnapshot.CarSnapshot car : consist.cars()) {
+            ServerSubLevel sub = car.subLevel();
+            if (sub == null || sub.isRemoved()) {
+                continue;
+            }
+            var plot = sub.getPlot();
+            var plotBb = plot != null ? plot.getBoundingBox() : null;
+            for (AnalogControllerBlockEntity ctrl : SubLevelBlocks.findAll(sub, AnalogControllerBlockEntity.class)) {
+                if (ctrl == null || ctrl.isRemoved() || ctrl.isScheduleControlled() || !ctrl.isSpaceHeld()) {
+                    continue;
+                }
+                if (plotBb != null && !plotBb.contains(
+                        ctrl.getBlockPos().getX(), ctrl.getBlockPos().getY(), ctrl.getBlockPos().getZ())) {
+                    continue;
+                }
+                UUID userId = ctrl.getCurrentUser();
+                if (userId != null) {
+                    ServerPlayer sp = server.getPlayerList().getPlayer(userId);
+                    if (sp != null && !sp.isSpectator()) {
+                        return sp;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     public int setConsistPantoCommandAll(CeeCircuitBridge.ConsistPantoCommand command) {

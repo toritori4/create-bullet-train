@@ -104,6 +104,10 @@ public final class TrainComputerMonitor {
         int stoppedHealthyTicks;
         int ebResetCount;
         boolean computerEverArmed;
+        boolean lastSuLost;
+        boolean lastCommLost;
+        boolean wasAtoRpmBeforeBackup;
+        int spaceHoldResetTicks;
     }
 
     private final Map<UUID, ConsistComputerState> states = new HashMap<>();
@@ -175,6 +179,10 @@ public final class TrainComputerMonitor {
             st.wasFullyStoppedSinceLatch = false;
             st.stoppedHealthyTicks = 0;
             st.suFaultBackupInitialized = false;
+            st.lastSuLost = false;
+            st.lastCommLost = false;
+            st.wasAtoRpmBeforeBackup = false;
+            st.spaceHoldResetTicks = 0;
             return ComputerSnapshot.unequipped();
         }
 
@@ -248,6 +256,17 @@ public final class TrainComputerMonitor {
 
         boolean suLost = !effectivePrimarySuOk && effectiveBackupTicks <= 0;
         boolean commLost = !controlLinkActive || commCutInjected;
+        st.lastSuLost = suLost;
+        st.lastCommLost = commLost;
+
+        // B-11: Latch pre-outage 128 RPM ATO tier while riding through physical/virtual backup power
+        if (effectivePrimarySuOk) {
+            st.wasAtoRpmBeforeBackup = effectivePrimaryAtoOk;
+        } else if (effectiveBackupTicks <= 0) {
+            st.wasAtoRpmBeforeBackup = false;
+        } else if (hasPhysical && bestPhysical.isAtoBackupLatched()) {
+            st.wasAtoRpmBeforeBackup = true;
+        }
 
         if (!suLost && !commLost && (!isStopped || atoRequested || effectivePrimarySuOk)) {
             st.computerEverArmed = true;
@@ -292,7 +311,7 @@ public final class TrainComputerMonitor {
         }
 
         boolean atcOperational = !st.ebLatched && !suLost && !commLost;
-        boolean atoOperational = atcOperational && (effectivePrimaryAtoOk || (effectiveBackupTicks > 0 && rawPrimaryAtoOk));
+        boolean atoOperational = atcOperational && (effectivePrimaryAtoOk || (effectiveBackupTicks > 0 && st.wasAtoRpmBeforeBackup));
 
         return new ComputerSnapshot(
                 true,
@@ -312,23 +331,37 @@ public final class TrainComputerMonitor {
         );
     }
 
+    public enum ResetStatus {
+        RELEASED,
+        NOT_LATCHED,
+        FAULT_ACTIVE,
+        WAIT_RECOVERY
+    }
+
     /**
-     * Explicit driver reset operation ({@code /btdebug phase2a reset_eb}).
-     * Succeeds ONLY when power &amp; comm are healthy AND either the train came to a complete stop
+     * Explicit driver reset operation (survival right-click on {@code TrainComputerBlock},
+     * standstill cab {@code Space} hold, or {@code /btdebug phase2a reset_eb}).
+     * Succeeds ONLY when physical &amp; injected power/comm are healthy AND either the train came to a complete stop
      * since latching OR continuous healthy recovery has reached {@code >= ebLatchStableRecoveryTicks} (40 ticks).
      */
     public ResetResult tryResetEmergencyBrake(UUID consistId, double currentSpeedBps) {
         ConsistComputerState st = states.get(consistId);
+        int requiredTicks = Phase2Config.ebLatchStableRecoveryTicks();
         if (st == null || !st.ebLatched) {
-            return new ResetResult(false, "EB is not latched.");
+            return new ResetResult(false, "EB is not latched.", ResetStatus.NOT_LATCHED, 0, requiredTicks);
         }
-        boolean suCut = st.suCutTicks != 0 && st.suRestoreBlipTicks <= 0;
-        boolean commCut = st.commCutTicks != 0;
+        boolean suCut = st.lastSuLost || (st.suCutTicks != 0 && st.suRestoreBlipTicks <= 0);
+        boolean commCut = st.lastCommLost || st.commCutTicks != 0;
         if (suCut || commCut) {
-            return new ResetResult(false, "REFUSED: fault still active (suCut=" + suCut + ", commCut=" + commCut + ").");
+            return new ResetResult(
+                    false,
+                    "REFUSED: fault still active (suLost=" + suCut + ", commLost=" + commCut + ").",
+                    ResetStatus.FAULT_ACTIVE,
+                    st.stableRecoveryTicks,
+                    requiredTicks
+            );
         }
         boolean isStopped = currentSpeedBps <= Phase0aConfig.stopSpeedThresholdBps();
-        int requiredTicks = Phase2Config.ebLatchStableRecoveryTicks();
         boolean eligibleByStop = isStopped && st.wasFullyStoppedSinceLatch;
         boolean eligibleByStableRecovery = st.stableRecoveryTicks >= requiredTicks;
 
@@ -341,7 +374,10 @@ public final class TrainComputerMonitor {
                             isStopped,
                             st.stableRecoveryTicks,
                             requiredTicks
-                    )
+                    ),
+                    ResetStatus.WAIT_RECOVERY,
+                    st.stableRecoveryTicks,
+                    requiredTicks
             );
         }
 
@@ -350,15 +386,44 @@ public final class TrainComputerMonitor {
         st.stableRecoveryTicks = 0;
         st.wasFullyStoppedSinceLatch = false;
         st.stoppedHealthyTicks = 0;
+        st.spaceHoldResetTicks = 0;
         st.ebResetCount++;
         return new ResetResult(
                 true,
                 "EB latch RELEASED (" + (eligibleByStop ? "after full stop" : "after " + requiredTicks + "-tick stable recovery")
-                        + ", totalResets=" + st.ebResetCount + ")."
+                        + ", totalResets=" + st.ebResetCount + ").",
+                ResetStatus.RELEASED,
+                requiredTicks,
+                requiredTicks
         );
     }
 
-    public record ResetResult(boolean released, String message) {
+    /**
+     * Tracks continuous driver {@code Space}-key hold at standstill while EB is latched and healthy,
+     * returning {@code true} once the hold crosses the 20-tick (1.0 s) survival reset threshold.
+     */
+    public boolean tickSpaceHoldReset(UUID consistId, boolean spaceHeldAtStandstillAndHealthy) {
+        ConsistComputerState st = states.get(consistId);
+        if (st == null || !st.ebLatched || !spaceHeldAtStandstillAndHealthy) {
+            if (st != null) {
+                st.spaceHoldResetTicks = 0;
+            }
+            return false;
+        }
+        st.spaceHoldResetTicks++;
+        return st.spaceHoldResetTicks >= 20;
+    }
+
+    public record ResetResult(
+            boolean released,
+            String message,
+            ResetStatus status,
+            int stableRecoveryTicks,
+            int requiredTicks
+    ) {
+        public ResetResult(boolean released, String message) {
+            this(released, message, released ? ResetStatus.RELEASED : ResetStatus.WAIT_RECOVERY, 0, 0);
+        }
     }
 
     public void setVirtualComputer(UUID consistId, VirtualBackupMode mode, double rpm) {

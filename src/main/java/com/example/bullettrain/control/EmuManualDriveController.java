@@ -1,6 +1,7 @@
 package com.example.bullettrain.control;
 
 import com.example.bullettrain.bridge.loconautics.TrainPhysicsBridge;
+import com.example.bullettrain.config.Phase0aConfig;
 import com.example.bullettrain.config.Phase2Config;
 import com.lycoris.loconautics.common.sable.SubLevelBlocks;
 import com.lycoris.loconautics.content.analogcontroller.AnalogControllerBlock;
@@ -40,7 +41,10 @@ public final class EmuManualDriveController {
     public static final double MANUAL_S_BRAKE_DECEL_BPS2 = 3.5;
     public static final double MANUAL_SPACE_BRAKE_DECEL_BPS2 = 5.2;
     public static final double MAX_REVERSE_SPEED_BPS = 15.0;
-    private static final double STANDSTILL_THRESHOLD_BPS = 0.15;
+
+    private static double standstillThresholdBps() {
+        return Phase0aConfig.stopSpeedThresholdBps();
+    }
 
     public enum Intent {
         INACTIVE,
@@ -137,7 +141,7 @@ public final class EmuManualDriveController {
             return 0.0;
         }
         ConsistManualState st = states.computeIfAbsent(consist.consistId(), k -> new ConsistManualState());
-        if (speedBps > STANDSTILL_THRESHOLD_BPS) {
+        if (speedBps > standstillThresholdBps()) {
             return 0.0;
         }
         Vector3d railTan = resolveLeadRailTangent(consist);
@@ -194,11 +198,12 @@ public final class EmuManualDriveController {
         ConsistManualState st = states.computeIfAbsent(consist.consistId(), k -> new ConsistManualState());
 
         // Signed velocity along the active controller's world forward vector
+        double stopThresh = standstillThresholdBps();
         double vAlongCtrlFwd = consistRelVelWorld.x * input.ctrlFwdWorld.x
                 + consistRelVelWorld.z * input.ctrlFwdWorld.z;
-        boolean movingForward = vAlongCtrlFwd > STANDSTILL_THRESHOLD_BPS;
-        boolean movingBackward = vAlongCtrlFwd < -STANDSTILL_THRESHOLD_BPS;
-        boolean stopped = speedBps <= STANDSTILL_THRESHOLD_BPS;
+        boolean movingForward = vAlongCtrlFwd > stopThresh;
+        boolean movingBackward = vAlongCtrlFwd < -stopThresh;
+        boolean stopped = speedBps <= stopThresh;
 
         // Release zero-hold latches only once the player releases the corresponding key
         if (!input.reverseHeld) {
@@ -296,8 +301,15 @@ public final class EmuManualDriveController {
                         false
                 );
             }
-            if (st.wBrakeLatchedToZero && stopped) {
-                st.wBrakeLatchedToZero = false;
+            if (st.wBrakeLatchedToZero) {
+                return new ManualDriveCommand(
+                        true,
+                        Intent.HOLD_STOP,
+                        0.0,
+                        MANUAL_S_BRAKE_DECEL_BPS2,
+                        0.0,
+                        false
+                );
             }
             if (input.locked) {
                 st.wasLocked = true;
@@ -320,7 +332,7 @@ public final class EmuManualDriveController {
                 st.lockedCruiseBps = Math.min(cappedLimit, speedBps);
             }
             double target = Math.min(cappedLimit, st.lockedCruiseBps);
-            if (target > STANDSTILL_THRESHOLD_BPS) {
+            if (target > stopThresh) {
                 return new ManualDriveCommand(
                         true,
                         Intent.CRUISE_HOLD,
