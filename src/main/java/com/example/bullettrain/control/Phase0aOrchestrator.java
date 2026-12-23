@@ -587,7 +587,10 @@ public final class Phase0aOrchestrator {
                 : AtcController.AtcSnapshot.inactive();
         lastAtcSnapshots.put(consistId, atc);
 
-        double profileOpMaxBps = Math.min(90.0, profile.propulsion().operationalMaxSpeedBps());
+        double profileOpMaxBps = Math.min(
+                Math.min(Phase0bConfig.maxSpeedCapBps(), Phase2Config.operationalMaxSpeedBps()),
+                profile.propulsion().operationalMaxSpeedBps()
+        );
         double engineCeilingBps = Math.min(
                 decision.envSpeedBps(),
                 Math.min(

@@ -914,13 +914,13 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             for (int idx : groupPantoIndices) {
                 PantoSlot p = slot.pantoSlots.get(idx);
                 if (p.state == PantoState.SWITCHING_BREAK) {
-                    if (p.breakRequestedGen <= 0L || p.verifiedBreakGen != p.breakRequestedGen) {
+                    if (p.breakRequestedGen <= 0L || p.verifiedBreakGen < p.breakRequestedGen) {
                         allBreaksVerified = false;
                         break;
                     }
                 }
             }
-            if (allBreaksVerified && slot.tieOpenRequestedGen > 0L && slot.verifiedTieOpenGen != slot.tieOpenRequestedGen) {
+            if (allBreaksVerified && slot.tieOpenRequestedGen > 0L && slot.verifiedTieOpenGen < slot.tieOpenRequestedGen) {
                 allBreaksVerified = false;
             }
             if (!allBreaksVerified) {
@@ -1518,6 +1518,49 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                 }
             }
 
+            // 1.5 Pre-connect per-component cross-feeder bridging guard (B-14):
+            //     CircuitBuilder has no edge-removal API, so ENDPOINT_TAP & SPAN_CUT MUST verify that no
+            //     conducting HV bus component will bridge >= 2 feeders BEFORE adding ANY edge to builder.
+            if (detectPreConnectIntentBridging(sd, feederIndex, intent.pantoIntents(), compId)) {
+                List<PantoInjection> abortedInjections = new ArrayList<>(intent.pantoIntents().size());
+                String firstFeeder = FeederTopologyIndex.FEEDER_NONE;
+                for (PantoIntent pi : intent.pantoIntents()) {
+                    PantoSlot ps = slot.pantoSlots.get(pi.pantoIndex());
+                    strategy.disconnect(ps.tapState, sd);
+                    if (FeederTopologyIndex.FEEDER_NONE.equals(firstFeeder)
+                            && !FeederTopologyIndex.FEEDER_NONE.equals(pi.feederId())) {
+                        firstFeeder = pi.feederId();
+                    }
+                    abortedInjections.add(new PantoInjection(
+                            pi.pantoIndex(), pi.canonicalCarIdx(), false, pi.isBreakStage(), FeederTopologyIndex.FEEDER_NONE
+                    ));
+                }
+                slot.lastBridgingDetected = true;
+                CreateBulletTrain.LOGGER.error(
+                        "[Phase1A] EMERGENCY (pre-connect): Cross-feeder bridging blocked on HV bus group for consist {} (gen={}) — zero edges injected!",
+                        slot.consistId.toString().substring(0, 8),
+                        intent.circuitGen()
+                );
+                slot.activeInjection = new ActiveInjection(
+                        intent.circuitGen(),
+                        intent.enqueuedTick(),
+                        currentTick,
+                        carCount,
+                        intent.busTieCouplerIndex(),
+                        intent.tieBreakerClosed(),
+                        false,
+                        false,
+                        Collections.unmodifiableList(abortedInjections),
+                        couplerClosed,
+                        intent.carMotorCounts(),
+                        0,
+                        firstFeeder,
+                        true,
+                        0.0
+                );
+                continue;
+            }
+
             // 2. Connect / disconnect each pantograph tap independently
             List<PantoInjection> pantoInjections = new ArrayList<>(intent.pantoIntents().size());
             Set<Integer> actuallyTappedComps = new HashSet<>();
@@ -1766,7 +1809,7 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
                         slot.carNodes[tieIdx].busNode(),
                         slot.carNodes[tieIdx + 1].busNode()
                 );
-                if (!tieStillLinked && slot.tieOpenRequestedGen == inj.circuitGen()) {
+                if (!tieStillLinked && slot.tieOpenRequestedGen > 0L && inj.circuitGen() >= slot.tieOpenRequestedGen) {
                     slot.verifiedTieOpenGen = inj.circuitGen();
                 }
             }
@@ -1901,6 +1944,46 @@ public final class NeoForgeCeeCircuitBridge implements CeeCircuitBridge {
             }
         }
         return comp;
+    }
+
+    /**
+     * Pre-connect cross-feeder bridging check over conducting HV bus components (B-14).
+     * Runs BEFORE any {@code strategy.connect} / {@code builder.connect} call so no short-circuit
+     * edges can ever be inserted into {@link CircuitBuilder} (which has no edge-removal API).
+     */
+    private static boolean detectPreConnectIntentBridging(
+            InfrastructureSavedData sd,
+            FeederTopologyIndex feederIndex,
+            List<PantoIntent> pantoIntents,
+            int[] compId
+    ) {
+        Map<Integer, Set<String>> feedersByComp = new HashMap<>();
+        for (PantoIntent pi : pantoIntents) {
+            if (!pi.connect() || pi.span() == null) {
+                continue;
+            }
+            int c = compId[pi.canonicalCarIdx()];
+            Set<String> set = feedersByComp.computeIfAbsent(c, k -> new HashSet<>());
+            if (pi.feederId() != null && !FeederTopologyIndex.FEEDER_NONE.equals(pi.feederId())) {
+                set.add(pi.feederId());
+            }
+            String spanFeeder = feederIndex.resolveFeederId(sd, pi.span());
+            if (!FeederTopologyIndex.FEEDER_NONE.equals(spanFeeder)) {
+                set.add(spanFeeder);
+            }
+            String f1 = feederIndex.resolveFeederId(sd, pi.span().node1());
+            if (!FeederTopologyIndex.FEEDER_NONE.equals(f1)) {
+                set.add(f1);
+            }
+            String f2 = feederIndex.resolveFeederId(sd, pi.span().node2());
+            if (!FeederTopologyIndex.FEEDER_NONE.equals(f2)) {
+                set.add(f2);
+            }
+            if (set.size() > 1) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
