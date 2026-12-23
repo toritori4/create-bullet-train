@@ -17,39 +17,39 @@
           "item": "create:incomplete_track"
         },
         {
-          "tag": "c:nuggets/iron"
-        }
-      ],
-      "results": [
-        {
-          "id": "create:incomplete_track"
-        }
-      ]
-    },
-    {
-      "type": "create:deploying",
-      "ingredients": [
-        {
-          "item": "create:incomplete_track"
-        },
-        {
-          "tag": "c:nuggets/iron"
-        }
-      ],
-      "results": [
-        {
-          "id": "create:incomplete_track"
-        }
-      ]
-    },
-    {
-      "type": "create:deploying",
-      "ingredients": [
-        {
-          "item": "create:incomplete_track"
-        },
-        {
           "tag": "c:plates/iron"
+        }
+      ],
+      "results": [
+        {
+          "id": "create:incomplete_track"
+        }
+      ]
+    },
+    {
+      "type": "create:deploying",
+      "ingredients": [
+        {
+          "item": "create:incomplete_track"
+        },
+        {
+          "tag": "c:nuggets/iron"
+        }
+      ],
+      "results": [
+        {
+          "id": "create:incomplete_track"
+        }
+      ]
+    },
+    {
+      "type": "create:deploying",
+      "ingredients": [
+        {
+          "item": "create:incomplete_track"
+        },
+        {
+          "tag": "c:nuggets/iron"
         }
       ],
       "results": [
