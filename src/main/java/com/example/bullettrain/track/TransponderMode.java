@@ -16,6 +16,7 @@ import javax.annotation.Nullable;
  */
 public enum TransponderMode {
     TSR("tsr", 40.0),
+    TSR_CLEAR("tsr_clear", 0.0),
     DEAD_SECTION_NOTICE("dead_section", 150.0),
     ATO_STOP_PASS("ato_stop_pass", 0.0),
     GRADE_WARNING("grade", 3.5);
@@ -48,6 +49,7 @@ public enum TransponderMode {
         }
         return switch (raw.trim().toLowerCase(Locale.ROOT)) {
             case "tsr", "speed", "speed_limit" -> TSR;
+            case "tsr_clear", "clear_tsr", "tsr_end", "clear" -> TSR_CLEAR;
             case "dead_section", "dead_section_notice", "neutral" -> DEAD_SECTION_NOTICE;
             case "ato_stop_pass", "stop_pass", "pass", "ato" -> ATO_STOP_PASS;
             case "grade", "grade_warning", "slope" -> GRADE_WARNING;

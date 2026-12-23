@@ -62,6 +62,7 @@ public final class BlendedBrakeController {
 
     private static final double AMBIENT_TEMP_C = 25.0;
     private static final double DT_TICK = 0.05;
+    private static final long REGEN_NON_ACCEPT_BACKOFF_TICKS = 10L;
 
     private static final class ThermalState {
         double eddyTempC = AMBIENT_TEMP_C;
@@ -70,6 +71,8 @@ public final class BlendedBrakeController {
         double lastRegenRequestedW;
         long lastRegenFailureTick = Long.MIN_VALUE;
         boolean prevRegenActive;
+        double smoothedAcceptanceFactor = 1.0;
+        long regenBackoffUntilTick = Long.MIN_VALUE;
     }
 
     private final Map<UUID, ThermalState> states = new HashMap<>();
@@ -152,6 +155,28 @@ public final class BlendedBrakeController {
     ) {
         ThermalState st = states.computeIfAbsent(consistId, k -> new ThermalState());
 
+        // B-20: Sanitize all numeric inputs & thermal state so NaN/Inf can never permanently poison temperatures
+        serviceBrakeDemandBps2 = Double.isFinite(serviceBrakeDemandBps2) ? serviceBrakeDemandBps2 : 0.0;
+        speedBps = Double.isFinite(speedBps) ? Math.max(0.0, speedBps) : 0.0;
+        totalMass = (Double.isFinite(totalMass) && totalMass > 1.0e-3) ? totalMass : 1.0;
+        powerScale = (Double.isFinite(powerScale) && powerScale > 1.0e-3) ? powerScale : 1.0;
+        if (!Double.isFinite(profileMotorRegenPowerW)) {
+            profileMotorRegenPowerW = -1.0;
+        }
+        if (!Double.isFinite(profileMaxConsistPowerW)) {
+            profileMaxConsistPowerW = -1.0;
+        }
+        if (!Double.isFinite(st.eddyTempC)) {
+            st.eddyTempC = AMBIENT_TEMP_C;
+            st.eddyOverheated = false;
+        }
+        if (!Double.isFinite(st.airTempC)) {
+            st.airTempC = AMBIENT_TEMP_C;
+        }
+        if (!Double.isFinite(st.smoothedAcceptanceFactor)) {
+            st.smoothedAcceptanceFactor = 1.0;
+        }
+
         // Passive convective cooling every tick (stronger airflow at higher speed)
         double airflowBoost = 1.0 + 0.015 * Math.max(0.0, speedBps);
         st.eddyTempC = AMBIENT_TEMP_C + (st.eddyTempC - AMBIENT_TEMP_C)
@@ -172,6 +197,9 @@ public final class BlendedBrakeController {
             boolean hadRegen = st.prevRegenActive;
             st.prevRegenActive = false;
             st.lastRegenRequestedW = 0.0;
+            if (obsTick >= st.regenBackoffUntilTick) {
+                st.smoothedAcceptanceFactor = Math.min(1.0, st.smoothedAcceptanceFactor + 0.05);
+            }
             return new BlendedBrakeSnapshot(
                     emgBrake,
                     0.0,
@@ -196,6 +224,9 @@ public final class BlendedBrakeController {
         if (demand <= 1.0e-5) {
             st.prevRegenActive = false;
             st.lastRegenRequestedW = 0.0;
+            if (obsTick >= st.regenBackoffUntilTick) {
+                st.smoothedAcceptanceFactor = Math.min(1.0, st.smoothedAcceptanceFactor + 0.05);
+            }
             return BlendedBrakeSnapshot.idle(st.eddyTempC, st.eddyOverheated, st.airTempC, airEff);
         }
 
@@ -231,7 +262,7 @@ public final class BlendedBrakeController {
         boolean regenFadedOrFailed = false;
 
         if (ceeLinkHealthy && speedBlend > 0.0) {
-            double vWire = p4a.wireVoltageV();
+            double vWire = Double.isFinite(p4a.wireVoltageV()) ? p4a.wireVoltageV() : 0.0;
             double vFadeStart = Phase2Config.regenFadeStartVoltageV();
             double vFadeCutoff = Math.max(vFadeStart + 100.0, Phase2Config.regenFadeCutoffVoltageV());
             if (vWire <= vFadeStart) {
@@ -242,12 +273,31 @@ public final class BlendedBrakeController {
                 ovFadeFactor = Mth.clamp((vFadeCutoff - vWire) / (vFadeCutoff - vFadeStart), 0.0, 1.0);
             }
 
-            // If previous tick injected meaningful regen power, scale by realized CEE acceptance ratio
-            // so non-acceptance on high-impedance/unloaded feeders immediately hands off to lower brakes.
-            double acceptanceFactor = 1.0;
-            if (st.lastRegenRequestedW > 15_000.0 && p4a.regenInjectedW() > 10_000.0) {
-                double ratio = p4a.regenAcceptedW() / Math.max(1.0, p4a.regenInjectedW());
-                acceptanceFactor = Mth.clamp(ratio, 0.0, 1.0);
+            // B-20: Smooth realized CEE acceptance ratio with instant downward fail-over and short backoff
+            // cooldown so non-acceptance on unloaded feeders never produces 2-tick sawtooth oscillation.
+            double acceptanceFactor;
+            if (obsTick < st.regenBackoffUntilTick) {
+                acceptanceFactor = 0.0;
+            } else if (st.lastRegenRequestedW > 15_000.0
+                    && Double.isFinite(p4a.regenInjectedW()) && p4a.regenInjectedW() > 10_000.0) {
+                double acceptedW = Double.isFinite(p4a.regenAcceptedW()) ? p4a.regenAcceptedW() : 0.0;
+                double rawRatio = Mth.clamp(acceptedW / Math.max(1.0, p4a.regenInjectedW()), 0.0, 1.0);
+                if (rawRatio < st.smoothedAcceptanceFactor) {
+                    st.smoothedAcceptanceFactor = rawRatio;
+                } else {
+                    st.smoothedAcceptanceFactor += (rawRatio - st.smoothedAcceptanceFactor) * 0.25;
+                }
+                if (rawRatio < 0.05) {
+                    st.smoothedAcceptanceFactor = 0.0;
+                    st.regenBackoffUntilTick = obsTick + REGEN_NON_ACCEPT_BACKOFF_TICKS;
+                }
+                acceptanceFactor = st.smoothedAcceptanceFactor;
+            } else {
+                // Gentle re-probe after backoff expires (avoids instant full-power spike into unloaded line)
+                if (st.smoothedAcceptanceFactor < 1.0) {
+                    st.smoothedAcceptanceFactor = Math.min(1.0, Math.max(0.25, st.smoothedAcceptanceFactor + 0.15));
+                }
+                acceptanceFactor = st.smoothedAcceptanceFactor;
             }
 
             double effRegenFactor = ovFadeFactor * acceptanceFactor;

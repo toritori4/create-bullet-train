@@ -3,6 +3,8 @@ package com.example.bullettrain.control;
 import com.example.bullettrain.config.Phase0aConfig;
 import com.example.bullettrain.config.Phase1Config;
 import com.example.bullettrain.config.Phase2Config;
+import com.lycoris.loconautics.trainphysics.rail.RailCarriage;
+import com.simibubi.create.content.trains.graph.TrackEdge;
 import com.simibubi.create.content.trains.graph.TrackGraph;
 import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
 import dev.ryanhcode.sable.sublevel.system.ticket.PhysicsChunkTicketManager;
@@ -13,11 +15,13 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
@@ -762,8 +766,10 @@ public final class SplineChunkPreloader {
             return List.of();
         }
 
-        // Preserve exact forward distance order while deduplicating chunks
+        // Preserve exact forward distance order while deduplicating chunks (turnout-aware via leadCarriage, B-19)
         Map<Long, Boolean> ordered = new LinkedHashMap<>();
+        RailCarriage leadCarriage = cursor.leadCarriage();
+        Set<TrackEdge> visitedEdges = new HashSet<>();
         double s = Math.max(0.0, Math.min(edge.length(), cursor.noseS()));
         double walked = 0.0;
         int edgeGuard = 0;
@@ -784,7 +790,10 @@ public final class SplineChunkPreloader {
             if (walked >= maxDistance) {
                 break;
             }
-            DirectedTrackEdge next = TrackCursor.findNextStraightEdge(graph, edge);
+            if (!visitedEdges.add(edge.edge())) {
+                break;
+            }
+            DirectedTrackEdge next = TrackCursor.findNextEdgeForConsist(graph, edge, leadCarriage);
             if (next == null) {
                 break;
             }
@@ -812,6 +821,8 @@ public final class SplineChunkPreloader {
         }
 
         int requiredDelayTicks = Phase0aConfig.colliderReadyDelayTicks();
+        RailCarriage leadCarriage = cursor.leadCarriage();
+        Set<TrackEdge> visitedEdges = new HashSet<>();
         double s = Math.max(0.0, Math.min(edge.length(), cursor.noseS()));
         double readyDist = 0.0;
         long lastCheckedChunk = Long.MIN_VALUE;
@@ -844,7 +855,10 @@ public final class SplineChunkPreloader {
                 local = Math.min(len, local + READY_WALK_STEP_BLOCKS);
             }
             readyDist += Math.max(0.0, len - s);
-            DirectedTrackEdge next = TrackCursor.findNextStraightEdge(graph, edge);
+            if (!visitedEdges.add(edge.edge())) {
+                break;
+            }
+            DirectedTrackEdge next = TrackCursor.findNextEdgeForConsist(graph, edge, leadCarriage);
             if (next == null) {
                 break;
             }

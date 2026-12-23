@@ -1,6 +1,7 @@
 package com.example.bullettrain.rollingstock;
 
 import com.example.bullettrain.registry.ModBlockEntities;
+import com.simibubi.create.content.equipment.wrench.IWrenchable;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -29,7 +30,7 @@ import net.minecraft.world.phys.shapes.VoxelShape;
  * requiring in-car or inter-car physical CEE wiring. Shares Flywheel counter-roll horizontal visual
  * rendering with {@link BogeyPantographBlock} and never mutates {@link BlockState} during motion.
  */
-public class PantographBlock extends HorizontalDirectionalBlock implements EntityBlock {
+public class PantographBlock extends HorizontalDirectionalBlock implements EntityBlock, IWrenchable {
     private static final VoxelShape SHAPE = Block.box(1.0, 0.0, 1.0, 15.0, 12.0, 15.0);
 
     public PantographBlock(Properties properties) {
@@ -50,6 +51,16 @@ public class PantographBlock extends HorizontalDirectionalBlock implements Entit
     @Override
     public BlockState getStateForPlacement(BlockPlaceContext context) {
         return this.defaultBlockState().setValue(FACING, context.getHorizontalDirection().getOpposite());
+    }
+
+    @Override
+    public BlockState getRotatedBlockState(BlockState originalState, Direction targetedFace) {
+        if (!originalState.hasProperty(FACING)) {
+            return originalState;
+        }
+        Direction facing = originalState.getValue(FACING);
+        Direction next = targetedFace == Direction.DOWN ? facing.getCounterClockWise() : facing.getClockWise();
+        return originalState.setValue(FACING, next);
     }
 
     @Override

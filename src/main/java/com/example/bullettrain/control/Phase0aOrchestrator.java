@@ -558,34 +558,21 @@ public final class Phase0aOrchestrator {
         boolean activeTiltAllowed = !phase2Enabled || computer.atoOperational();
 
         // =====================================================================
-        // Step 2B (Stage 1B + Stage 3C): RollingStockProfile resolution + Continuous cant,
-        //         turnout, roll-rate, tilting bogey & hunting
+        // Step 2B (Stage 1B + Stage 3C): Pre-resolve consist bogey tier -> RollingStockProfile ->
+        //         single-pass continuous cant, turnout, roll-rate, tilting bogey & hunting (B-21)
         // =====================================================================
         String persistedProfileId = computerMonitor.findPersistedProfileId(consist);
-        TiltingBogieController.ConsistDynamicsSnapshot prevStage1b = lastStage1bDynamics.get(consistId);
-        BogeyTier priorBogeyTier = prevStage1b != null ? prevStage1b.dominantBogeyTier() : BogeyTier.HIGH_SPEED;
+        BogeyTier resolvedBogeyTier = tiltingController.resolveConsistTier(consist, activeTiltAllowed);
         RollingStockProfile profile = RollingStockProfileManager.resolveForConsist(
                 consistId,
                 consist.propulsionMode(),
-                priorBogeyTier,
+                resolvedBogeyTier,
                 persistedProfileId
         );
         long profileReloadGen = RollingStockProfileManager.reloadGeneration();
 
         TiltingBogieController.ConsistDynamicsSnapshot stage1b =
                 tiltingController.evaluateConsist(level, consist, cursor, speedBps, profile, activeTiltAllowed);
-        if (stage1b.dominantBogeyTier() != priorBogeyTier) {
-            RollingStockProfile refined = RollingStockProfileManager.resolveForConsist(
-                    consistId,
-                    consist.propulsionMode(),
-                    stage1b.dominantBogeyTier(),
-                    persistedProfileId
-            );
-            if (!refined.id().equals(profile.id())) {
-                profile = refined;
-                stage1b = tiltingController.evaluateConsist(level, consist, cursor, speedBps, profile, activeTiltAllowed);
-            }
-        }
         lastStage1bDynamics.put(consistId, stage1b);
         lastRollingStockProfiles.put(consistId, profile);
 

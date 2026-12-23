@@ -12,10 +12,14 @@ import net.createmod.catnip.data.Couple;
 import dev.ryanhcode.sable.companion.math.BoundingBox3d;
 import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
+import java.util.Set;
 import java.util.UUID;
 import javax.annotation.Nullable;
 import net.minecraft.resources.ResourceKey;
@@ -61,6 +65,8 @@ public final class TrackCursor {
     private boolean hasObsBodyPos;
     private final BoundingBox3d lastOccupiedWorldBox = new BoundingBox3d();
     private boolean hasOccupiedWorldBox;
+    @Nullable
+    private RailCarriage lastLeadCarriage;
     private boolean initialized;
 
     public record TrackPosition(DirectedTrackEdge edge, double s, double traveledDistance, boolean hitTrackEnd) {
@@ -157,6 +163,11 @@ public final class TrackCursor {
     }
 
     @Nullable
+    public RailCarriage leadCarriage() {
+        return lastLeadCarriage;
+    }
+
+    @Nullable
     public BoundingBox3dc lastOccupiedWorldBox() {
         return hasOccupiedWorldBox ? lastOccupiedWorldBox : null;
     }
@@ -239,6 +250,7 @@ public final class TrackCursor {
             return;
         }
         RailCarriage carriage = car.carriage();
+        this.lastLeadCarriage = carriage;
         if (carriage == null || !carriage.edgesValid()) {
             this.derailed = true;
             return;
@@ -388,7 +400,7 @@ public final class TrackCursor {
         this.tailS = this.tipS - consist.consistLengthBlocks();
 
         if (this.noseOverhang > 1.0e-6) {
-            TrackPosition nosePos = advanceAlongGraph(currentGraph, currentEdge, currentS, this.noseOverhang);
+            TrackPosition nosePos = advanceAlongGraph(currentGraph, currentEdge, currentS, this.noseOverhang, carriage);
             this.noseEdge = nosePos.edge();
             this.noseS = nosePos.s();
         } else {
@@ -432,6 +444,7 @@ public final class TrackCursor {
             return;
         }
         RailCarriage carriage = car.carriage();
+        this.lastLeadCarriage = carriage;
         if (carriage == null || !carriage.edgesValid()) {
             this.derailed = true;
             return;
@@ -562,7 +575,7 @@ public final class TrackCursor {
 
         // Compute exact (noseEdge, noseS) along the TrackGraph
         if (this.noseOverhang > 1.0e-6) {
-            TrackPosition nosePos = advanceAlongGraph(currentGraph, currentEdge, currentS, this.noseOverhang);
+            TrackPosition nosePos = advanceAlongGraph(currentGraph, currentEdge, currentS, this.noseOverhang, carriage);
             this.noseEdge = nosePos.edge();
             this.noseS = nosePos.s();
         } else {
@@ -738,6 +751,20 @@ public final class TrackCursor {
             double startS,
             double distance
     ) {
+        return advanceAlongGraph(graph, startEdge, startS, distance, null);
+    }
+
+    /**
+     * Advances {@code distance} blocks forward along {@code graph} from {@code (startEdge, startS)},
+     * respecting planned turnout branches when {@code carriage} is supplied (B-19).
+     */
+    public static TrackPosition advanceAlongGraph(
+            TrackGraph graph,
+            DirectedTrackEdge startEdge,
+            double startS,
+            double distance,
+            @Nullable RailCarriage carriage
+    ) {
         DirectedTrackEdge edge = startEdge;
         double s = Math.max(0.0, Math.min(startEdge.length(), startS));
         double remaining = Math.max(0.0, distance);
@@ -754,7 +781,7 @@ public final class TrackCursor {
             }
             traveled += leftOnEdge;
             remaining -= leftOnEdge;
-            DirectedTrackEdge next = findNextStraightEdge(graph, edge);
+            DirectedTrackEdge next = findNextEdgeForConsist(graph, edge, carriage);
             if (next == null) {
                 return new TrackPosition(edge, edge.length(), traveled, true);
             }
@@ -767,6 +794,14 @@ public final class TrackCursor {
     private record EdgeTraversalResult(double deltaS, List<DirectedTrackEdge> traversedEdges) {
     }
 
+    private record BfsEdgeStep(DirectedTrackEdge edge, int depth, double accDist, List<DirectedTrackEdge> path) {
+    }
+
+    /**
+     * Turnout-aware bounded BFS from {@code startEdge} to {@code targetEdge} (B-19).
+     * Explores both straight and diverging {@code canTravelTo} branches up to {@link #MAX_EDGE_HOPS_PER_TICK}
+     * hops so diverging across a turnout never drops intermediate edges or misses transponders.
+     */
     @Nullable
     private static EdgeTraversalResult traceForwardEdges(
             TrackGraph graph,
@@ -775,22 +810,43 @@ public final class TrackCursor {
             DirectedTrackEdge targetEdge,
             double targetS
     ) {
-        List<DirectedTrackEdge> crossed = new ArrayList<>();
-        double acc = Math.max(0.0, startEdge.length() - startS);
-        DirectedTrackEdge cursor = startEdge;
+        double firstTail = Math.max(0.0, startEdge.length() - startS);
+        Queue<BfsEdgeStep> queue = new ArrayDeque<>();
+        Set<TrackEdge> visited = new HashSet<>();
+        visited.add(startEdge.edge());
+        queue.add(new BfsEdgeStep(startEdge, 0, firstTail, List.of()));
 
-        for (int hop = 0; hop < MAX_EDGE_HOPS_PER_TICK; hop++) {
-            DirectedTrackEdge next = findNextStraightEdge(graph, cursor);
-            if (next == null) {
-                return null;
+        while (!queue.isEmpty()) {
+            BfsEdgeStep cur = queue.poll();
+            if (cur.depth >= MAX_EDGE_HOPS_PER_TICK) {
+                continue;
             }
-            crossed.add(next);
-            if (next.equals(targetEdge)) {
-                acc += Math.max(0.0, targetS);
-                return new EdgeTraversalResult(acc, crossed);
+            Map<TrackNode, TrackEdge> outgoing = graph.getConnectionsFrom(cur.edge.toNode());
+            if (outgoing == null || outgoing.isEmpty()) {
+                continue;
             }
-            acc += next.length();
-            cursor = next;
+            for (TrackEdge candidate : outgoing.values()) {
+                if (candidate == null || candidate.isInterDimensional()) {
+                    continue;
+                }
+                if (candidate.node2.getLocation().equals(cur.edge.fromLocation())) {
+                    continue;
+                }
+                if (!cur.edge.edge().canTravelTo(candidate)) {
+                    continue;
+                }
+                if (!visited.add(candidate)) {
+                    continue;
+                }
+                DirectedTrackEdge next = new DirectedTrackEdge(candidate);
+                List<DirectedTrackEdge> nextPath = new ArrayList<>(cur.path.size() + 1);
+                nextPath.addAll(cur.path);
+                nextPath.add(next);
+                if (next.equals(targetEdge)) {
+                    return new EdgeTraversalResult(cur.accDist + Math.max(0.0, targetS), nextPath);
+                }
+                queue.add(new BfsEdgeStep(next, cur.depth + 1, cur.accDist + next.length(), nextPath));
+            }
         }
         return null;
     }

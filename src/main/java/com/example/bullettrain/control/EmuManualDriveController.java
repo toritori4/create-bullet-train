@@ -94,6 +94,7 @@ public final class EmuManualDriveController {
         boolean sBrakeLatchedToZero;
         boolean wBrakeLatchedToZero;
         boolean wasLocked;
+        boolean cruiseCancelRequiresRelock;
         double lockedCruiseBps;
     }
 
@@ -190,6 +191,7 @@ public final class EmuManualDriveController {
                 prev.sBrakeLatchedToZero = false;
                 prev.wBrakeLatchedToZero = false;
                 prev.wasLocked = false;
+                prev.cruiseCancelRequiresRelock = false;
                 prev.lockedCruiseBps = 0.0;
             }
             return ManualDriveCommand.INACTIVE;
@@ -212,6 +214,9 @@ public final class EmuManualDriveController {
         if (!input.forwardHeld) {
             st.wBrakeLatchedToZero = false;
         }
+        if (!input.locked) {
+            st.cruiseCancelRequiresRelock = false;
+        }
 
         double cappedLimit = Double.isFinite(effectiveControlLimitBps)
                 ? Math.max(0.0, effectiveControlLimitBps)
@@ -224,6 +229,9 @@ public final class EmuManualDriveController {
         if (input.spaceHeld) {
             st.wasLocked = false;
             st.lockedCruiseBps = 0.0;
+            if (input.locked) {
+                st.cruiseCancelRequiresRelock = true;
+            }
             if (movingForward) {
                 st.sBrakeLatchedToZero = true;
             }
@@ -243,6 +251,10 @@ public final class EmuManualDriveController {
         //    - At standstill after releasing & re-pressing S (or already moving backward): gentle reverse <= 15 b/s
         if (input.reverseHeld) {
             st.wasLocked = false;
+            st.lockedCruiseBps = 0.0;
+            if (input.locked) {
+                st.cruiseCancelRequiresRelock = true;
+            }
             if (movingForward) {
                 st.sBrakeLatchedToZero = true;
                 return new ManualDriveCommand(
@@ -292,6 +304,10 @@ public final class EmuManualDriveController {
             if (movingBackward) {
                 st.wBrakeLatchedToZero = true;
                 st.wasLocked = false;
+                st.lockedCruiseBps = 0.0;
+                if (input.locked) {
+                    st.cruiseCancelRequiresRelock = true;
+                }
                 return new ManualDriveCommand(
                         true,
                         Intent.BRAKE_S,
@@ -311,7 +327,7 @@ public final class EmuManualDriveController {
                         false
                 );
             }
-            if (input.locked) {
+            if (input.locked && !st.cruiseCancelRequiresRelock) {
                 st.wasLocked = true;
                 st.lockedCruiseBps = Math.min(maxForwardTarget, Math.max(speedBps, 1.0));
             }
@@ -325,8 +341,8 @@ public final class EmuManualDriveController {
             );
         }
 
-        // 4. Shift cruise lock (no W/S/Space held)
-        if (input.locked) {
+        // 4. Shift cruise lock (no W/S/Space held; requires false->true relock after S/Space cancellation, B-24)
+        if (input.locked && !st.cruiseCancelRequiresRelock) {
             if (!st.wasLocked) {
                 st.wasLocked = true;
                 st.lockedCruiseBps = Math.min(cappedLimit, speedBps);

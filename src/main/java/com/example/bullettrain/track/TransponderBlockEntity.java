@@ -190,9 +190,12 @@ public class TransponderBlockEntity extends SmartBlockEntity implements IHaveGog
     @Override
     public boolean addToGoggleTooltip(List<Component> tooltip, boolean isPlayerSneaking) {
         Component detail = switch (mode) {
-            case TSR -> Component.translatable(
-                    "tooltip.bullet_train.transponder.mode.tsr",
-                    String.format(Locale.ROOT, "%.1f", paramValue));
+            case TSR -> paramValue <= 0.0
+                    ? Component.translatable("tooltip.bullet_train.transponder.mode.tsr_clear")
+                    : Component.translatable(
+                            "tooltip.bullet_train.transponder.mode.tsr",
+                            String.format(Locale.ROOT, "%.1f", paramValue));
+            case TSR_CLEAR -> Component.translatable("tooltip.bullet_train.transponder.mode.tsr_clear");
             case DEAD_SECTION_NOTICE -> Component.translatable(
                     "tooltip.bullet_train.transponder.mode.dead_section",
                     String.format(Locale.ROOT, "%.0f", paramValue));

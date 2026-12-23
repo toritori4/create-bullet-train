@@ -458,6 +458,9 @@ public final class AtcController {
                         st.activeTsrBps = lim;
                     }
                 }
+                case TSR_CLEAR -> {
+                    st.activeTsrBps = Double.POSITIVE_INFINITY;
+                }
                 case DEAD_SECTION_NOTICE -> {
                     st.deadSectionNoticeRemainingB = Math.max(40.0, side.paramValue > 0.0 ? side.paramValue : 150.0);
                 }

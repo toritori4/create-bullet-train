@@ -30,6 +30,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.state.BlockState;
+import org.joml.Vector3d;
 
 /**
  * Per-consist and per-carriage Stage 1B dynamics evaluator (Spec v1.2 §4.2, §4.3):
@@ -162,6 +163,33 @@ public final class TiltingBogieController {
         globalDebugBogeyOverride = null;
     }
 
+    /**
+     * Resolves the conservative minimum effective {@link BogeyTier} across all carriages in {@code consist}
+     * (degrading {@link BogeyTier#ACTIVE_TILTING} to {@link BogeyTier#PASSIVE_TILTING} when
+     * {@code activeTiltAllowed == false}). Pre-resolving before {@code RollingStockProfileManager} avoids
+     * running {@link #evaluateConsist} twice in the same tick and keeps mixed-bogey lookahead safe (B-21).
+     */
+    public BogeyTier resolveConsistTier(TrainConsistSnapshot consist, boolean activeTiltAllowed) {
+        UUID consistId = consist.consistId();
+        BogeyTier overrideTier = debugBogeyOverrides.getOrDefault(consistId, globalDebugBogeyOverride);
+        if (overrideTier != null) {
+            return (overrideTier == BogeyTier.ACTIVE_TILTING && !activeTiltAllowed)
+                    ? BogeyTier.PASSIVE_TILTING
+                    : overrideTier;
+        }
+        BogeyTier minTier = null;
+        for (TrainConsistSnapshot.CarSnapshot carSnap : consist.cars()) {
+            BogeyTier raw = detectCarBogeyTier(carSnap);
+            BogeyTier eff = (raw == BogeyTier.ACTIVE_TILTING && !activeTiltAllowed)
+                    ? BogeyTier.PASSIVE_TILTING
+                    : raw;
+            if (minTier == null || eff.ordinal() < minTier.ordinal()) {
+                minTier = eff;
+            }
+        }
+        return minTier != null ? minTier : BogeyTier.STANDARD;
+    }
+
     public ConsistDynamicsSnapshot evaluateConsist(
             ServerLevel level,
             TrainConsistSnapshot consist,
@@ -210,7 +238,7 @@ public final class TiltingBogieController {
         BogeyTier effectiveOverrideTier = (overrideTier == BogeyTier.ACTIVE_TILTING && !activeTiltAllowed)
                 ? BogeyTier.PASSIVE_TILTING
                 : overrideTier;
-        BogeyTier dominantTier = effectiveOverrideTier != null ? effectiveOverrideTier : BogeyTier.STANDARD;
+        BogeyTier minTier = effectiveOverrideTier;
         double leadCurv = 0.0;
         double leadCant = 0.0;
         double leadSlope = 0.0;
@@ -228,19 +256,29 @@ public final class TiltingBogieController {
         double instantTurnoutLimit = Double.POSITIVE_INFINITY;
         double instantHuntingCap = Double.POSITIVE_INFINITY;
 
+        // B-21: Propagate reference travel tangent along the physical car chain so trailing cars on
+        // >90-degree curves never flip their sampled edge direction or invert cant/tilt signs.
+        Vector3d chainRefTangent = cursor.travelDirCopy();
+
         for (int i = 0; i < consist.cars().size(); i++) {
             TrainConsistSnapshot.CarSnapshot carSnap = consist.cars().get(i);
             BogeyTier rawTier = overrideTier != null ? overrideTier : detectCarBogeyTier(carSnap);
             BogeyTier tier = (rawTier == BogeyTier.ACTIVE_TILTING && !activeTiltAllowed)
                     ? BogeyTier.PASSIVE_TILTING
                     : rawTier;
-            if (i == 0) {
-                dominantTier = tier;
+            if (minTier == null || tier.ordinal() < minTier.ordinal()) {
+                minTier = tier;
             }
 
             CarTiltState state = carStates.computeIfAbsent(carSnap.subLevelId(), k -> new CarTiltState());
 
-            EdgeSample sample = sampleCarTrack(carSnap, cursor, cantData);
+            EdgeSample sample = sampleCarTrack(carSnap, chainRefTangent, cantData);
+            if (sample.graph != null) {
+                chainRefTangent.set(sample.worldFwdX, 0.0, sample.worldFwdZ);
+                if (chainRefTangent.lengthSquared() > 1.0e-9) {
+                    chainRefTangent.normalize();
+                }
+            }
             boolean onSlab = sample.onHighSpeedSlab;
             double curv = sample.signedCurvature;
             double cantRad = sample.cantRad;
@@ -399,7 +437,10 @@ public final class TiltingBogieController {
             }
         }
 
+        BogeyTier dominantTier = minTier != null ? minTier : BogeyTier.STANDARD;
+
         // Forward TrackGraph lookahead braking pattern for upcoming roll-rate transitions, turnouts, and curves
+        // (uses conservative minimum bogey tier across the entire consist for mixed-bogey safety, B-21).
         LookaheadLimits aheadLimits = scanForwardBrakingPattern(
                 cursor,
                 consist.leadCar().train().car() != null ? consist.leadCar().train().car().carriage() : null,
@@ -585,7 +626,7 @@ public final class TiltingBogieController {
 
     private static EdgeSample sampleCarTrack(
             TrainConsistSnapshot.CarSnapshot carSnap,
-            TrackCursor cursor,
+            Vector3d refTravelDir,
             HighSpeedTrackSavedData cantData
     ) {
         SableTrain.Car car = carSnap.train().car();
@@ -599,15 +640,14 @@ public final class TiltingBogieController {
             return EdgeSample.empty();
         }
 
-        // Align sampled edge with consist travel direction so cant/curvature signs are consistent front-to-rear
+        // Align sampled edge with chain-propagated travel tangent so cant/curvature signs stay consistent on >90 deg curves
         TrackEdge raw = tp.edge;
         double edgeLen = Math.max(1.0e-6, raw.getLength());
         double pos = Mth.clamp(tp.position, 0.0, edgeLen);
 
-        var travelDir = cursor.travelDirCopy();
         // TrackEdge#getDirectionAt(double) takes distance in blocks [0, edgeLen]
         var rawDir = raw.getDirectionAt(pos);
-        double align = rawDir.x * travelDir.x + rawDir.y * travelDir.y + rawDir.z * travelDir.z;
+        double align = rawDir.x * refTravelDir.x + rawDir.y * refTravelDir.y + rawDir.z * refTravelDir.z;
 
         DirectedTrackEdge directed;
         double sDirected;
