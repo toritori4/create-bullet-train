@@ -1,25 +1,108 @@
+# Create : Bullet Train
 
-Installation information
-=======
+Minecraft 1.21.1 向けの Create アドオンです。既存の線路に振り子式特急を走らせたり、専用軌道と架線を敷いて新幹線のような高速鉄道を建設したりできます。
 
-This template repository can be directly cloned to get you started with a new
-mod. Simply create a new repository cloned from this one, by following the
-instructions provided by [GitHub](https://docs.github.com/en/repositories/creating-and-managing-repositories/creating-a-repository-from-a-template).
+台車の選び方や主電動機の数、カーブの形、架線から供給できる電力が列車の走りに影響します。車両を組み立てたら、線路脇に地上子を設置して、区間ごとの速度制限や駅の停車・通過も設定できます。
 
-Once you have your clone, simply open the repository in the IDE of your choice. The usual recommendation for an IDE is either IntelliJ IDEA or Eclipse.
+**Minecraft 1.21.1 · NeoForge 21.1系 · Java 21 · 日本語／英語対応**
 
-If at any point you are missing libraries in your IDE, or you've run into problems you can
-run `gradlew --refresh-dependencies` to refresh the local cache. `gradlew clean` to reset everything 
-{this does not affect your code} and then start the process again.
+## どんな路線を作る？
 
-Mapping Names:
-============
-By default, the MDK is configured to use the official mapping names from Mojang for methods and fields 
-in the Minecraft codebase. These names are covered by a specific license. All modders should be aware of this
-license. For the latest license text, refer to the mapping file itself, or the reference copy here:
-https://github.com/NeoForged/NeoForm/blob/main/Mojang.md
+| | 在来線の振り子式特急 | 新幹線タイプの高速鉄道 |
+| --- | --- | --- |
+| 線路 | Create の標準線路を活用 | 高速専用スラブ軌道を新設 |
+| カーブの対策 | 振り子式台車で車体を内側に傾ける | カーブの外側を高くする「カント」を設定 |
+| 動力 | 架線からの集電、または外部動力 | 架線から集電して主電動機を駆動 |
+| 標準プロファイルの速度上限 | 56 ブロック/秒（約202 km/h） | 80 ブロック/秒（288 km/h） |
 
-Additional Resources: 
-==========
-Community Documentation: https://docs.neoforged.net/  
-NeoForged Discord: https://discord.neoforged.net/
+速度は1ブロックを1 mとして換算した値です。実際に出せる速度は、曲線の半径や給電状況、前方に確保できた制動距離などで変わります。
+
+## 導入方法
+
+開発・検証に使用した組み合わせは次のとおりです。
+
+| ソフトウェア・Mod | バージョン | 主な役割 |
+| --- | --- | --- |
+| NeoForge | 21.1.268 | Mod ローダー |
+| Create | 6.0.10 | 線路・回転動力・機械部品 |
+| Sable | 2.0.6 | 車体の物理演算 |
+| Create Aeronautics Bundled | 1.3.3 | Create Simulated を同梱 |
+| Create: Loconautics | 0.1.4BETA | 車両の組み立て・連結・走行 |
+| Create: Electro Energetics（CEE） | 1.21.1-1.1.4 | 電力網・架線・変電設備 |
+
+1. Java 21 で動作する Minecraft 1.21.1 の NeoForge 環境を用意します。
+2. 表の前提 Mod と、ビルド済みの `bullet_train-<バージョン>.jar` を `mods/` に入れます。ソースから JAR を作る場合は、下の「開発環境とビルド」を参照してください。
+3. マルチプレイでは、サーバーと参加者のクライアントに同じ構成を用意します。
+4. ゲームを起動し、クリエイティブモードで **Create : Bullet Train** タブを開くと、追加ブロックとツールを一覧できます。
+
+## 最初の電車を作る
+
+まずは直線と緩いカーブを含む短い試験線で、集電・加速・停止を試してみてください。各アイテムの使い方は **Shift** で表示できます。ゲーム内の **Ponder** には、軌道、動力と集電、振り子と車載機器、地上子と架線施工の4つのチュートリアルがあります。
+
+1. **線路を敷く**
+   高速専用スラブ軌道のカーブをレンチで右クリックすると、カント角や、傾きが徐々に変化する区間の長さを調整できます。
+2. **架線を張る**
+   架線ストリンガーで始点と終点の線路を順に右クリックします。プレビューと必要資材を確認し、もう一度右クリックして施工します。架線には CEE の電力設備から給電してください。
+3. **動力台車を作る**
+   高速専用台車の前か後ろに、主電動機を隙間なく置きます。台車の外観が変わったら動力台車（M台車）です。モーターを付けない台車は付随台車（T台車）として使えます。
+4. **屋根にパンタグラフを載せる**
+   架線の下を通る位置に設置します。振り子車両には、車体の傾きを補正する台車直結パンタグラフも使えます。
+5. **車載機器を組み込む**
+   トレインコンピュータに Create の回転動力を供給し、Loconautics の操作装置を取り付けて編成を組み立てます。走り始める前に、パンタグラフの状態と通電を確認しましょう。
+
+### よく使う操作
+
+| 場面 | 操作 | 動作 |
+| --- | --- | --- |
+| 架線ストリンガーを持つ | Shift ＋ ホイール | 架線の高さを12段階で変更 |
+| 架線の始点を選ぶ前 | Shift ＋ 空中を右クリック | 支持構造や接続モードを設定 |
+| パンタグラフ | 右クリックまたは P キー | 上昇・下降を切り替え |
+| 電車を手動運転 | W キー | 前進 |
+| 前進中 | S キー | 停止まで減速。停車後に一度離して押し直すと後退 |
+| 電車を手動運転 | Space キー | 強く制動して停止を保持 |
+| ATC/ATO 地上子 | レンチで右クリック | 速度制限・停車／通過などのモードを切り替え |
+
+## カーブと駅の運転制御
+
+- **自然振り子**は車載コンピュータがなくても動作します。**制御付き振り子**は前方のカーブを先読みして傾き始めます。車体の傾きは描画で表現し、曲線の速度制限にも台車の特性を反映します。
+- **デジタル ATC（自動列車制御）** はトレインコンピュータに標準設定で **32 RPM 以上**を供給すると動作します。地上子で一時的な速度制限や、架線から給電されない区間の予告を設定できます。
+- **ATO（自動列車運転）** と制御付き振り子には標準設定で **128 RPM 以上**が必要です。ATO 運転中は、地上子へのレッドストーン入力で次の駅の停車・通過を切り替えられます。
+- **ブレーキ**は、架線に電力を戻す回生ブレーキ、渦電流ブレーキ、摩擦ブレーキを組み合わせます。前方の走行可能な距離が足りない場合は、サーバー側の保護制御が手動運転や ATO より優先されます。
+
+> [!NOTE]
+> 回転動力を供給するだけでは ATO は開始しません。現状の検証用コマンドは `/btdebug phase2a set_ato on` と `/btdebug phase2a set_ato off` です。権限レベル2以上が必要で、**管理対象の全編成**に作用します。試験用ワールドで使用してください。
+
+## 車両性能と走行音のカスタマイズ
+
+[データパック・リソースパック仕様書](docs/datapack_schema.md) に、JSON の書式と設定範囲をまとめています。
+
+- [車両性能の設定例](src/main/resources/data/bullet_train/bullet_train/rolling_stock_profiles) — 高速電車・振り子式電車・外部動力の振り子式列車の3種類。
+- [VVVF 走行音の設定例](src/main/resources/assets/bullet_train/vvvf_profiles) — インバーター音の音源や音程をリソースパックから変更できます。
+
+## 開発環境とビルド
+
+JDK 21 を使います。依存先の JAR はリポジトリに含まれていません。
+
+1. [deps-lock.json](deps-lock.json) の `dependencies` にある `implementation` の JAR を用意し、`file` 欄と同じ名前で `libs/` に配置します。
+2. `compileOnly` の JAR は、`extractedFrom` が示す Create または Sable の JAR 内の `META-INF/jarjar/` から取り出して `libs/` に配置します。これらはコンパイル用なので、ゲームの `mods/` に重複して置く必要はありません。
+3. リポジトリのルートで Gradle Wrapper を実行します。
+
+```powershell
+# Windows（PowerShell）
+.\gradlew.bat build
+```
+
+```bash
+# Linux / macOS
+sh ./gradlew build
+```
+
+生成した Mod の JAR は `build/libs/` に出力されます。開発用クライアントは `runClient`、専用サーバーは `runServer` タスクで起動できます。
+
+### 設計・検証資料
+
+- [設計仕様書 v1.2](docs/create_bullet_train_v1_2.md)
+- [ATC・ATO・ブレーキの走行試験](docs/phase2_verification_summary.md)
+- [動力車の割合と消費電力の比較](docs/phase3a_verification_summary.md)
+- [架線ストリンガーの施工試験](docs/phase3b_verification_summary.md)
+- [車体の傾斜を描画で表現する理由](docs/phase3c_physical_roll_eval.md)
